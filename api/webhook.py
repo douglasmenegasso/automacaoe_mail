@@ -6,6 +6,8 @@ import re
 import time
 import unicodedata
 from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from html import escape as html_escape
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -24,6 +26,9 @@ GITHUB_REPO = os.environ.get("GITHUB_REPO", "douglasmenegasso/automacaoe_mail")
 GITHUB_WORKFLOW = os.environ.get("GITHUB_WORKFLOW", "automail.yml")
 GMAIL_TOKEN_JSON = os.environ.get("GMAIL_TOKEN", "{}")
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
+
+SITE_URL = "https://douglasmenegasso.github.io/automacaoe_mail/"
+ASSINATURA_TXT = "Esse e-mail foi enviado por AutoMail via WhatsApp."
 
 LABEL = "AutoMail"
 SUBPASTAS = ["Spam", "Atencao", "Seguranca", "Financeiro", "Bancos",
@@ -84,10 +89,7 @@ def _norm_cmd(s: str) -> str:
 
 
 def _fon(s: str) -> str:
-    """Esqueleto fonético: tolera k/c, y/i, w/v, ph/f, vogais e letras dobradas.
-
-    'Clara' e 'Klara' -> 'clr'; 'Ayla' e 'Aila' -> 'l'; 'Menegasso' -> 'mngs'.
-    """
+    """Esqueleto fonético: tolera k/c, y/i, w/v, ph/f, vogais e letras dobradas."""
     s = _sem_acento((s or "").lower()).replace("ph", "f")
     s = re.sub(r"[^a-z]", "", s)
     s = s.translate(str.maketrans("kyw", "civ"))
@@ -139,6 +141,29 @@ def _sync_spam_nativo(service, mid, alvo_eh_spam):
             remove.append("SPAM")
     if add or remove:
         _modify(service, mid, add=add or None, remove=remove or None)
+
+
+# ============================================================
+# ASSINATURA / PROPAGANDA (rodapé de todo e-mail enviado)
+# ============================================================
+
+def _mime_com_assinatura(texto):
+    """Monta o e-mail em duas versões: texto puro e HTML com link mascarado."""
+    plain = (texto.rstrip() + "\n\n-- \n" + ASSINATURA_TXT
+             + "\nSaiba mais: " + SITE_URL)
+    corpo_html = html_escape(texto).replace("\n", "<br>\n")
+    html = (
+        '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222;">'
+        f'{corpo_html}</div>'
+        '<div style="border-top:1px solid #dddddd;margin-top:16px;padding-top:8px;'
+        'font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#888888;">'
+        f'{html_escape(ASSINATURA_TXT)} '
+        f'<a href="{SITE_URL}" style="color:#888888;">Saiba mais</a></div>'
+    )
+    msg = MIMEMultipart("alternative")
+    msg.attach(MIMEText(plain, "plain", "utf-8"))
+    msg.attach(MIMEText(html, "html", "utf-8"))
+    return msg
 
 
 # ============================================================
@@ -487,7 +512,7 @@ def _msg_confirmar(pend):
 
 
 def _enviar_resposta(msg_id, texto):
-    """Envia a resposta na mesma conversa (thread) do e-mail original."""
+    """Envia a resposta na mesma conversa (thread), com assinatura."""
     s = _gmail()
     full = s.users().messages().get(
         userId="me", id=msg_id, format="metadata",
@@ -500,7 +525,7 @@ def _enviar_resposta(msg_id, texto):
     if not assunto.lower().startswith("re:"):
         assunto = f"Re: {assunto}"
     perfil = s.users().getProfile(userId="me").execute()
-    mime = MIMEText(texto, "plain", "utf-8")
+    mime = _mime_com_assinatura(texto)
     mime["To"] = de
     mime["From"] = perfil.get("emailAddress", "")
     mime["Subject"] = assunto
@@ -515,10 +540,10 @@ def _enviar_resposta(msg_id, texto):
 
 
 def _enviar_novo(para, assunto, texto):
-    """Envia um e-mail novo (sem thread)."""
+    """Envia um e-mail novo (sem thread), com assinatura."""
     s = _gmail()
     perfil = s.users().getProfile(userId="me").execute()
-    mime = MIMEText(texto, "plain", "utf-8")
+    mime = _mime_com_assinatura(texto)
     mime["To"] = para
     mime["From"] = perfil.get("emailAddress", "")
     mime["Subject"] = assunto

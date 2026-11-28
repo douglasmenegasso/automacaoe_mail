@@ -76,6 +76,25 @@ def _sem_acento(s: str) -> str:
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
 
 
+def _fmt_data(data_str: str) -> str:
+    """Converte a data do e-mail (fuso de quem enviou) para Brasília (dd/mm hh:mm)."""
+    if not data_str:
+        return ""
+    try:
+        from email.utils import parsedate_to_datetime
+        from datetime import timedelta, timezone
+        dt = parsedate_to_datetime(data_str)
+        if dt.tzinfo is not None:
+            try:
+                from zoneinfo import ZoneInfo
+                dt = dt.astimezone(ZoneInfo("America/Sao_Paulo"))
+            except Exception:
+                dt = dt.astimezone(timezone(timedelta(hours=-3)))
+        return dt.strftime("%d/%m %H:%M")
+    except Exception:
+        return data_str[:16]
+
+
 def _sync_spam_nativo(service, mid, alvo_eh_spam):
     """Mantém o SPAM nativo do Gmail coerente com a pasta AutoMail/Spam.
 
@@ -148,7 +167,8 @@ def _eh_comando_conhecido(tn: str) -> bool:
     if tn in ("ajuda", "help", "?"):
         return True
     for prefixo in ("verificar", "status", "nao e spam", "nao eh spam",
-                    "arquivar", "ultimos", "limpar", "lixeira"):
+                    "arquivar", "ultimos", "limpar", "lixeira",
+                    "pesquisar", "buscar"):
         if tn.startswith(prefixo):
             return True
     if tn.startswith("mover ") and " para " in tn:
@@ -313,6 +333,8 @@ def _cmd_menu_comandos():
         {"id": "cmd_verificar", "title": "🔄 Verificar", "description": "Analisa a caixa agora"},
         {"id": "cmd_status", "title": "📊 Status", "description": "Resumo das pastas"},
         {"id": "cmd_ultimos::5", "title": "📥 Últimos 5", "description": "Lista os 5 recentes"},
+        {"id": "cmd_pesquisar_help", "title": "🔎 Pesquisar e Responder",
+         "description": "Acha um email e responde"},
         {"id": "menu_lixeira", "title": "🗑️ Lixeira", "description": "Ver / recuperar recentes"},
         {"id": "cmd_naospam", "title": "✅ Não é spam", "description": "Tira do Spam (precisa termo)"},
         {"id": "cmd_mover_help", "title": "📁 Mover", "description": "Move email (termo + pasta)"},
@@ -355,6 +377,36 @@ def _cmd_status():
 
     texto = f"📊 *Status* (total: {total})\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(linhas)
     return texto, None, None
+
+
+def _cmd_pesquisar(termo):
+    """Busca e-mails por termo e oferece lista rolável para responder."""
+    if not termo:
+        return "✍️ Digite: pesquisar <termo>\nEx: pesquisar orçamento", None, None
+    s = _gmail()
+    q = f"{termo} -in:trash -in:sent -in:chat"
+    resp = s.users().messages().list(userId="me", q=q, maxResults=10).execute()
+    items = resp.get("messages", [])
+    if not items:
+        return f"🤷 Não achei nada com \"{termo}\".", None, None
+    list_rows = []
+    for m in items:
+        full = s.users().messages().get(
+            userId="me", id=m["id"], format="metadata",
+            metadataHeaders=["From", "Subject", "Date"]).execute()
+        hdr = {h["name"]: h["value"]
+               for h in full.get("payload", {}).get("headers", [])}
+        assunto = (hdr.get("Subject") or "(sem assunto)")[:24]
+        remetente = (hdr.get("From") or "?")[:28]
+        data = _fmt_data(hdr.get("Date", ""))
+        list_rows.append({
+            "id": f"pesq_resp::{m['id']}",
+            "title": assunto,
+            "description": f"{remetente} · {data}",
+        })
+    texto = (f"🔎 Achei {len(items)} email(s) com \"{termo}\".\n"
+             f"Toque no que quiser responder:")
+    return texto, None, list_rows
 
 
 def _cmd_nao_spam(termo):
@@ -593,6 +645,8 @@ def handle_button_click(button_id: str, wa_id: str):
         return "✍️ Digite: arquivar <termo>\nEx: arquivar promo", None, None
     if tipo == "cmd_limpar_help":
         return "✍️ Digite: limpar <dd/mm/aaaa>\nEx: limpar 31/12/2020", None, None
+    if tipo == "cmd_pesquisar_help":
+        return "✍️ Digite: pesquisar <termo>\nEx: pesquisar orçamento", None, None
 
     # Limpeza por data (escolha do destino)
     if tipo == "limpar_trash":
@@ -611,6 +665,10 @@ def handle_button_click(button_id: str, wa_id: str):
             return "✅ Email recuperado da lixeira!", None, None
         except Exception as e:
             return f"❌ Erro: {str(e)[:50]}", None, None
+
+    # Pesquisa -> cai direto no fluxo de resposta
+    if tipo == "pesq_resp":
+        return _cmd_responder_inicio(valor, wa_id)
 
     # Responder a um e-mail (botão novo dos alertas)
     if tipo == "responder":
@@ -815,6 +873,10 @@ class handler(BaseHTTPRequestHandler):
         elif re.match(r"^ultimos (\d+)$", tn):
             m = re.match(r"ultimos (\d+)", tn)
             reply_result = _cmd_ultimos(m.group(1))
+        elif tn.startswith(("pesquisar", "buscar")):
+            prefix_len = len("pesquisar") if tn.startswith("pesquisar") else len("buscar")
+            termo = stripped[prefix_len:].strip()
+            reply_result = _cmd_pesquisar(termo)
         elif tn.startswith("limpar"):
             data_arg = stripped[len("limpar"):].strip()
             reply_result = _cmd_limpar(data_arg)

@@ -83,6 +83,18 @@ def _norm_cmd(s: str) -> str:
     return _sem_acento(s or "").strip().strip("!?.;, ").strip()
 
 
+def _fon(s: str) -> str:
+    """Esqueleto fonético: tolera k/c, y/i, w/v, ph/f, vogais e letras dobradas.
+
+    'Clara' e 'Klara' -> 'clr'; 'Ayla' e 'Aila' -> 'l'; 'Menegasso' -> 'mngs'.
+    """
+    s = _sem_acento((s or "").lower()).replace("ph", "f")
+    s = re.sub(r"[^a-z]", "", s)
+    s = s.translate(str.maketrans("kyw", "civ"))
+    s = re.sub(r"(.)\1+", r"\1", s)
+    return re.sub(r"[aeiou]", "", s)
+
+
 def _extrair_endereco(texto: str) -> str:
     """Retorna só o endereço, ignorando o nome de exibição."""
     texto = (texto or "").strip().lower()
@@ -273,7 +285,7 @@ def _eh_comando_conhecido(tn: str) -> bool:
         return True
     for prefixo in ("verificar", "status", "nao e spam", "nao eh spam",
                     "arquivar", "ultimos", "limpar", "lixeira",
-                    "pesquisar", "buscar", "escrever",
+                    "pesquisar", "buscar", "escrever", "enviar",
                     "novo email", "novo e-mail", "email para", "e-mail para",
                     "mandar"):
         if tn.startswith(prefixo):
@@ -284,15 +296,15 @@ def _eh_comando_conhecido(tn: str) -> bool:
 
 
 # ============================================================
-# CONTATOS: procura nomes nos e-mails existentes; escolhe se >1
+# CONTATOS: nome fonético + partes do nome; escolhe se >1
 # ============================================================
 
 def _coletar_contatos(termo):
-    """Retorna lista [(nome, endereco)] que casam com o termo (primeiro nome vale)."""
+    """Retorna lista [(nome, endereco)] que casam com o termo, tolerando fonética."""
     alvo = _sem_acento((termo or "").lower()).strip()
     if not alvo:
         return []
-    primeiro = alvo.split()[0]
+    qkeys = [_fon(t) for t in alvo.split() if _fon(t)]
     s = _gmail()
     achados = {}
 
@@ -318,9 +330,15 @@ def _coletar_contatos(termo):
                         continue
                     n = _sem_acento(nome.lower())
                     a = addr.lower()
-                    casa = (alvo in n or alvo in a
-                            or (n.split()[:1] == [primeiro])
-                            or primeiro in a.split("@")[0])
+                    nkeys = [_fon(t) for t in n.split() if _fon(t)]
+                    askel = _fon(a.split("@")[0])
+                    casa = bool(alvo) and (alvo in n or alvo in a)
+                    if not casa and qkeys:
+                        if len(qkeys) == 1:
+                            casa = qkeys[0] in nkeys or qkeys[0] in askel
+                        else:
+                            casa = (all(k in nkeys for k in qkeys)
+                                    or all(k in askel for k in qkeys))
                     if casa:
                         anterior = achados.get(addr, "")
                         if len(nome) > len(anterior):
@@ -330,7 +348,7 @@ def _coletar_contatos(termo):
     try:
         _varrer(termo)
         if not achados and len(alvo.split()) > 1:
-            _varrer(primeiro)
+            _varrer(alvo.split()[0])
     except Exception as e:
         print(f"[CONTATOS] falha na busca: {e}")
     return [(nome or addr, addr) for addr, nome in achados.items()]
@@ -339,6 +357,10 @@ def _coletar_contatos(termo):
 def _pos_para(wa_id, pend):
     """Depois de definir o destinatário: decide o próximo passo."""
     if pend.get("etapa") == "editar_para":
+        pend["etapa"] = "confirmar"
+        _pending_set(wa_id, pend)
+        return _msg_confirmar(pend)
+    if pend.get("assunto") and pend.get("texto"):
         pend["etapa"] = "confirmar"
         _pending_set(wa_id, pend)
         return _msg_confirmar(pend)
@@ -403,10 +425,10 @@ def _cmd_responder_inicio(msg_id, wa_id):
     return texto, None, None
 
 
-def _cmd_escrever_inicio(wa_id, para_nome="", assunto=""):
-    """Inicia e-mail novo. Se vier nome/assunto na frase, já adianta."""
+def _cmd_escrever_inicio(wa_id, para_nome="", assunto="", mensagem=""):
+    """Inicia e-mail novo. Campos que vierem na frase já entram preenchidos."""
     pend = {"modo": "compose", "etapa": "para",
-            "para": "", "assunto": assunto, "texto": "",
+            "para": "", "assunto": assunto, "texto": mensagem,
             "para_nome": para_nome}
     _pending_set(wa_id, pend)
     if para_nome:
@@ -422,19 +444,20 @@ def _cmd_escrever_inicio(wa_id, para_nome="", assunto=""):
 
 
 def _parse_compose_nl(tn):
-    """Entende frase natural: 'novo e-mail para X com o assunto Y'."""
-    for pat in (r"^novo e-?mail para (.+)$",
-                r"^e-?mail para (.+)$",
-                r"^mandar (?:um )?e-?mail para (.+)$",
-                r"^escrever (?:um )?(?:e-?mail )?para (.+)$"):
-        m = re.match(pat, tn)
-        if m:
-            resto = m.group(1)
-            partes = re.split(r" com o assunto ", resto, maxsplit=1)
-            nome = partes[0].strip()
-            assunto = partes[1].strip() if len(partes) > 1 else ""
-            return nome, assunto
-    return None
+    """Frase natural com 1, 2 ou 3 campos:
+    'escrever novo para X' / '... com o assunto Y' / '... mensagem Z'.
+    """
+    m = re.match(
+        r"^(?:escrever|mandar|enviar)?\s*(?:um\s+)?(?:novo\s+)?(?:e-?mail\s+)?"
+        r"para\s+(?P<para>.+?)"
+        r"(?:\s*,?\s*(?:com\s+o\s+|o\s+)?assunto\s+(?P<assunto>.+?))?"
+        r"(?:\s*,?\s*(?:com\s+a\s+|a\s+)?(?:mensagem|dizendo|texto)\s+(?P<mensagem>.+))?$",
+        tn)
+    if not m:
+        return None
+    return (m.group("para").strip(),
+            (m.group("assunto") or "").strip(),
+            (m.group("mensagem") or "").strip())
 
 
 def _msg_confirmar(pend):
@@ -543,8 +566,7 @@ def _processar_entrada(wa_id, texto, voz):
 
     # ---- compose: campo a campo ----
     if etapa in ("para", "editar_para"):
-        resultado = _avancar_para(wa_id, pend, texto)
-        corpo, botoes, lista = resultado
+        corpo, botoes, lista = _avancar_para(wa_id, pend, texto)
         send_wa(wa_id, corpo, buttons=botoes, list_items=lista)
         return True
 
@@ -1300,8 +1322,8 @@ class handler(BaseHTTPRequestHandler):
             termo = stripped[prefix_len:].strip()
             reply_result = _cmd_pesquisar(termo)
         elif _parse_compose_nl(tn):
-            nome, assunto = _parse_compose_nl(tn)
-            reply_result = _cmd_escrever_inicio(wa_id, nome, assunto)
+            nome, assunto, mensagem = _parse_compose_nl(tn)
+            reply_result = _cmd_escrever_inicio(wa_id, nome, assunto, mensagem)
         elif tn.startswith("escrever"):
             reply_result = _cmd_escrever_inicio(wa_id)
         elif tn.startswith("limpar"):

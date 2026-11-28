@@ -2,5 +2,7 @@
   "blocked_senders": [
     "Diretoria <contato@negociar.acerto.com.br>"
   ],
-  "trusted_senders": []
+  "trusted_senders": [
+    "Ayla Tomaz Menegasso <ayla.menegasso@gmail.com>"
+  ]
 }

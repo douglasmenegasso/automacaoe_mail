@@ -1,8 +1,11 @@
 """Webhook do WhatsApp (Fase C+): recebe mensagens, interpreta comandos E cliques de botões."""
+import base64
 import json
 import os
 import re
+import time
 import unicodedata
+from email.mime.text import MIMEText
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs
 
@@ -24,6 +27,9 @@ GMAIL_TOKEN_JSON = os.environ.get("GMAIL_TOKEN", "{}")
 LABEL = "AutoMail"
 SUBPASTAS = ["Spam", "Atencao", "Seguranca", "Financeiro", "Bancos",
              "Pessoal", "Trabalho", "Outros", "Respostas", "Contas", "Vagas"]
+
+PENDING_FILE = "/tmp/automail_pending_reply.json"
+PENDING_TTL_SEGUNDOS = 600
 
 
 def _gmail():
@@ -68,6 +74,136 @@ def _modify(service, mid, add=None, remove=None):
 def _sem_acento(s: str) -> str:
     """Remove acentos para comparar comandos ('não é spam' vira 'nao e spam')."""
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
+
+
+def _sync_spam_nativo(service, mid, alvo_eh_spam):
+    """Mantém o SPAM nativo do Gmail coerente com a pasta AutoMail/Spam.
+
+    - Indo PARA o Spam: adiciona o SPAM nativo e tira da caixa de entrada.
+    - SAINDO do Spam: remove o SPAM nativo (a caixa de entrada não é tocada).
+    """
+    full = service.users().messages().get(
+        userId="me", id=mid, format="metadata", metadataHeaders=[]).execute()
+    atuais = set(full.get("labelIds", []))
+    add, remove = [], []
+    if alvo_eh_spam:
+        if "SPAM" not in atuais:
+            add.append("SPAM")
+        if "INBOX" in atuais:
+            remove.append("INBOX")
+    else:
+        if "SPAM" in atuais:
+            remove.append("SPAM")
+    if add or remove:
+        _modify(service, mid, add=add or None, remove=remove or None)
+
+
+# ============================================================
+# RESPOSTA PENDENTE (memória temporária em /tmp, 10 min)
+# ============================================================
+
+def _pending_load() -> dict:
+    try:
+        with open(PENDING_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def _pending_save(dados: dict):
+    try:
+        with open(PENDING_FILE, "w", encoding="utf-8") as f:
+            json.dump(dados, f, ensure_ascii=False)
+    except Exception as e:
+        print(f"[PENDENTE] falha ao salvar: {e}")
+
+
+def _pending_set(wa_id, msg_id, de, assunto):
+    dados = _pending_load()
+    dados[wa_id] = {"msg_id": msg_id, "de": de, "assunto": assunto,
+                    "ts": time.time()}
+    _pending_save(dados)
+
+
+def _pending_get(wa_id):
+    dados = _pending_load()
+    ent = dados.get(wa_id)
+    if not ent:
+        return None
+    if time.time() - ent.get("ts", 0) > PENDING_TTL_SEGUNDOS:
+        dados.pop(wa_id, None)
+        _pending_save(dados)
+        return None
+    return ent
+
+
+def _pending_clear(wa_id):
+    dados = _pending_load()
+    if dados.pop(wa_id, None) is not None:
+        _pending_save(dados)
+
+
+def _eh_comando_conhecido(tn: str) -> bool:
+    """True se o texto parece um comando (e não o corpo de uma resposta)."""
+    if tn in ("ajuda", "help", "?"):
+        return True
+    for prefixo in ("verificar", "status", "nao e spam", "nao eh spam",
+                    "arquivar", "ultimos", "limpar", "lixeira"):
+        if tn.startswith(prefixo):
+            return True
+    if tn.startswith("mover ") and " para " in tn:
+        return True
+    return False
+
+
+def _cmd_responder_inicio(msg_id, wa_id):
+    """Guarda o e-mail alvo e pede o texto da resposta."""
+    s = _gmail()
+    full = s.users().messages().get(
+        userId="me", id=msg_id, format="metadata",
+        metadataHeaders=["From", "Subject"]).execute()
+    hdr = {h["name"]: h["value"]
+           for h in full.get("payload", {}).get("headers", [])}
+    de = hdr.get("From", "?")
+    assunto = hdr.get("Subject", "?")
+    _pending_set(wa_id, msg_id, de, assunto)
+    texto = (
+        f"✍️ *Responder*\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"*Para:* {de}\n"
+        f"*Assunto:* {assunto[:60]}\n\n"
+        f"Escreva a resposta na próxima mensagem.\n"
+        f"Para desistir, digite: cancelar"
+    )
+    return texto, None, None
+
+
+def _enviar_resposta(msg_id, texto):
+    """Envia a resposta na mesma conversa (thread) do e-mail original."""
+    s = _gmail()
+    full = s.users().messages().get(
+        userId="me", id=msg_id, format="metadata",
+        metadataHeaders=["From", "Subject", "Message-ID"]).execute()
+    hdr = {h["name"]: h["value"]
+           for h in full.get("payload", {}).get("headers", [])}
+    de = hdr.get("From", "")
+    assunto = hdr.get("Subject", "")
+    message_id = hdr.get("Message-ID", "")
+    if not assunto.lower().startswith("re:"):
+        assunto = f"Re: {assunto}"
+    perfil = s.users().getProfile(userId="me").execute()
+    mime = MIMEText(texto, "plain", "utf-8")
+    mime["To"] = de
+    mime["From"] = perfil.get("emailAddress", "")
+    mime["Subject"] = assunto
+    if message_id:
+        mime["In-Reply-To"] = message_id
+        mime["References"] = message_id
+    raw = base64.urlsafe_b64encode(mime.as_bytes()).decode()
+    s.users().messages().send(
+        userId="me",
+        body={"raw": raw, "threadId": full.get("threadId")}).execute()
+    return de, assunto
 
 
 def send_wa(to, text, buttons=None, list_items=None, header="", footer=""):
@@ -193,10 +329,11 @@ def _cmd_verificar():
         url,
         headers={"Authorization": f"token {GITHUB_PAT}",
                  "Accept": "application/vnd.github+json"},
-        json={"ref": "main", "inputs": {"dry_run": "false"}},
+        json={"ref": "main",
+              "inputs": {"dry_run": "false", "origem": "manual"}},
     )
     if r.status_code in (200, 204):
-        return "🔄 Análise disparada! Te aviso se achar algo importante.", None, None
+        return "🔄 Análise disparada! Te aviso quando terminar.", None, None
     return f"⚠️ Falha ao disparar ({r.status_code})", None, None
 
 
@@ -253,6 +390,7 @@ def _cmd_mover(termo, pasta):
         if lid and lid != alvo:
             remove.append(lid)
     _modify(s, mid, add=[alvo, pai], remove=remove)
+    _sync_spam_nativo(s, mid, pasta.lower() == "spam")
     return f"✅ Movido para {LABEL}/{pasta}.", None, None
 
 
@@ -474,6 +612,10 @@ def handle_button_click(button_id: str, wa_id: str):
         except Exception as e:
             return f"❌ Erro: {str(e)[:50]}", None, None
 
+    # Responder a um e-mail (botão novo dos alertas)
+    if tipo == "responder":
+        return _cmd_responder_inicio(valor, wa_id)
+
     # Regras de remetentes (agora persistidas no GitHub via rules_store)
     if tipo == "seguro":
         sender = valor
@@ -538,6 +680,7 @@ def handle_button_click(button_id: str, wa_id: str):
             if lid and lid != alvo:
                 remove.append(lid)
         _modify(s, msg_id, add=[alvo], remove=remove)
+        _sync_spam_nativo(s, msg_id, pasta.lower() == "spam")
         return f"✅ Movido para {LABEL}/{pasta}.", None, None
 
     return None
@@ -622,6 +765,31 @@ class handler(BaseHTTPRequestHandler):
             print("⚠️ Texto vazio, ignorando")
             self._resp(200, "ok")
             return
+
+        # Caso 2a: existe uma resposta pendente (botão Responder foi clicado)
+        pend = _pending_get(wa_id)
+        if pend:
+            t_pend = text.strip().lower()
+            if t_pend in ("cancelar", "cancela"):
+                _pending_clear(wa_id)
+                send_wa(wa_id, "ℹ️ Resposta cancelada.")
+                self._resp(200, "ok")
+                return
+            if not _eh_comando_conhecido(_sem_acento(t_pend)):
+                _pending_clear(wa_id)
+                try:
+                    de, assunto = _enviar_resposta(pend["msg_id"], text.strip())
+                    send_wa(wa_id,
+                            f"✅ *Resposta enviada*\n"
+                            f"━━━━━━━━━━━━━━━━━━\n"
+                            f"*Para:* {de}\n"
+                            f"*Assunto:* {assunto[:60]}")
+                except Exception as e:
+                    send_wa(wa_id, f"⚠️ Falha ao enviar resposta: {str(e)[:80]}")
+                self._resp(200, "ok")
+                return
+            # Era um comando: descarta a pendência e segue o fluxo normal
+            _pending_clear(wa_id)
 
         stripped = text.strip()
         t = stripped.lower()

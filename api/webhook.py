@@ -23,6 +23,7 @@ GITHUB_PAT = os.environ.get("GITHUB_PAT", "")
 GITHUB_REPO = os.environ.get("GITHUB_REPO", "douglasmenegasso/automacaoe_mail")
 GITHUB_WORKFLOW = os.environ.get("GITHUB_WORKFLOW", "automail.yml")
 GMAIL_TOKEN_JSON = os.environ.get("GMAIL_TOKEN", "{}")
+GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
 
 LABEL = "AutoMail"
 SUBPASTAS = ["Spam", "Atencao", "Seguranca", "Financeiro", "Bancos",
@@ -115,6 +116,51 @@ def _sync_spam_nativo(service, mid, alvo_eh_spam):
             remove.append("SPAM")
     if add or remove:
         _modify(service, mid, add=add or None, remove=remove or None)
+
+
+# ============================================================
+# ÁUDIO: baixar mídia da Meta + transcrever na Groq (Whisper)
+# ============================================================
+
+def _baixar_audio_wa(media_id):
+    """Dois passos da Meta: pedir a URL da mídia pelo ID, depois baixar com token."""
+    r = requests.get(
+        f"https://graph.facebook.com/{META_API}/{media_id}",
+        headers={"Authorization": f"Bearer {META_TOKEN}"}, timeout=15)
+    r.raise_for_status()
+    info = r.json()
+    url = info.get("url", "")
+    mime = info.get("mime_type", "audio/ogg")
+    if not url:
+        raise ValueError("Meta não devolveu URL da mídia")
+    r2 = requests.get(
+        url, headers={"Authorization": f"Bearer {META_TOKEN}"}, timeout=20)
+    r2.raise_for_status()
+    return r2.content, mime
+
+
+def _transcrever_audio(conteudo, mime):
+    """Transcreve na Groq. Tenta whisper turbo; se indisponível, whisper large-v3."""
+    if not GROQ_API_KEY:
+        raise ValueError("GROQ_API_KEY ausente no Vercel Env")
+    ultimo_erro = ""
+    for modelo in ("whisper-large-v3-turbo", "whisper-large-v3"):
+        try:
+            r = requests.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {GROQ_API_KEY}"},
+                files={"file": ("audio.ogg", conteudo, mime or "audio/ogg")},
+                data={"model": modelo, "language": "pt",
+                      "response_format": "json"},
+                timeout=25)
+            if r.status_code == 200:
+                return (r.json().get("text") or "").strip()
+            ultimo_erro = f"{modelo}: {r.status_code} {r.text[:120]}"
+            continue
+        except Exception as e:
+            ultimo_erro = f"{modelo}: {str(e)[:120]}"
+            continue
+    raise ValueError(ultimo_erro or "transcrição falhou")
 
 
 # ============================================================
@@ -815,11 +861,36 @@ class handler(BaseHTTPRequestHandler):
             self._resp(200, "ok")
             return
 
-        # Caso 2: Texto normal
-        text = (msg.get("text") or {}).get("body", "").strip()
-        print(f"👤 wa_id: {wa_id} | 💬 text: '{text}'")
+        # Caso 2: Texto ou ÁUDIO (áudio vira texto e segue o mesmo caminho)
+        if msg_type == "audio":
+            media_id = (msg.get("audio") or {}).get("id", "")
+            if not media_id:
+                self._resp(200, "ok")
+                return
+            try:
+                conteudo, mime = _baixar_audio_wa(media_id)
+                texto = _transcrever_audio(conteudo, mime)
+            except Exception as e:
+                send_wa(wa_id,
+                        f"⚠️ Não consegui entender o áudio: {str(e)[:120]}\n"
+                        f"Tente de novo ou digite o comando.")
+                self._resp(200, "ok")
+                return
+            if not texto:
+                send_wa(wa_id, "🎙️ Não entendi nada no áudio. Tente de novo.")
+                self._resp(200, "ok")
+                return
+            send_wa(wa_id, f"🎙️ Ouvi: \"{texto}\"")
+        elif msg_type == "text":
+            texto = (msg.get("text") or {}).get("body", "").strip()
+        else:
+            print(f"⚠️ Tipo de mensagem não suportado: {msg_type}")
+            self._resp(200, "ok")
+            return
 
-        if not text:
+        print(f"👤 wa_id: {wa_id} | 💬 text: '{texto}'")
+
+        if not texto:
             print("⚠️ Texto vazio, ignorando")
             self._resp(200, "ok")
             return
@@ -827,7 +898,7 @@ class handler(BaseHTTPRequestHandler):
         # Caso 2a: existe uma resposta pendente (botão Responder foi clicado)
         pend = _pending_get(wa_id)
         if pend:
-            t_pend = text.strip().lower()
+            t_pend = texto.strip().lower()
             if t_pend in ("cancelar", "cancela"):
                 _pending_clear(wa_id)
                 send_wa(wa_id, "ℹ️ Resposta cancelada.")
@@ -836,7 +907,7 @@ class handler(BaseHTTPRequestHandler):
             if not _eh_comando_conhecido(_sem_acento(t_pend)):
                 _pending_clear(wa_id)
                 try:
-                    de, assunto = _enviar_resposta(pend["msg_id"], text.strip())
+                    de, assunto = _enviar_resposta(pend["msg_id"], texto.strip())
                     send_wa(wa_id,
                             f"✅ *Resposta enviada*\n"
                             f"━━━━━━━━━━━━━━━━━━\n"
@@ -849,7 +920,7 @@ class handler(BaseHTTPRequestHandler):
             # Era um comando: descarta a pendência e segue o fluxo normal
             _pending_clear(wa_id)
 
-        stripped = text.strip()
+        stripped = texto.strip()
         t = stripped.lower()
         tn = _sem_acento(t)
         reply_result = None

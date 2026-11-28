@@ -30,6 +30,7 @@ SUBPASTAS = ["Spam", "Atencao", "Seguranca", "Financeiro", "Bancos",
              "Pessoal", "Trabalho", "Outros", "Respostas", "Contas", "Vagas"]
 
 PENDING_FILE = "/tmp/automail_pending_reply.json"
+PENDING_GH_PATH = "pending_state.json"
 PENDING_TTL_SEGUNDOS = 600
 
 
@@ -77,6 +78,11 @@ def _sem_acento(s: str) -> str:
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
 
 
+def _norm_cmd(s: str) -> str:
+    """Sem acento + sem pontuação das bordas ('Ajuda!' vira 'ajuda')."""
+    return _sem_acento(s or "").strip().strip("!?.;, ").strip()
+
+
 def _extrair_endereco(texto: str) -> str:
     """Retorna só o endereço, ignorando o nome de exibição."""
     texto = (texto or "").strip().lower()
@@ -106,11 +112,7 @@ def _fmt_data(data_str: str) -> str:
 
 
 def _sync_spam_nativo(service, mid, alvo_eh_spam):
-    """Mantém o SPAM nativo do Gmail coerente com a pasta AutoMail/Spam.
-
-    - Indo PARA o Spam: adiciona o SPAM nativo e tira da caixa de entrada.
-    - SAINDO do Spam: remove o SPAM nativo (a caixa de entrada não é tocada).
-    """
+    """Mantém o SPAM nativo do Gmail coerente com a pasta AutoMail/Spam."""
     full = service.users().messages().get(
         userId="me", id=mid, format="metadata", metadataHeaders=[]).execute()
     atuais = set(full.get("labelIds", []))
@@ -173,15 +175,55 @@ def _transcrever_audio(conteudo, mime):
 
 
 # ============================================================
-# PENDÊNCIA (memória temporária em /tmp, 10 min)
-# modos: reply (responder e-mail) | compose (escrever novo)
+# PENDÊNCIA: /tmp (rápido) + GitHub (sobrevive entre instâncias)
 # ============================================================
+
+def _gh_headers():
+    return {"Authorization": f"token {GITHUB_PAT}",
+            "Accept": "application/vnd.github+json"}
+
+
+def _gh_get(path):
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{path}"
+    r = requests.get(url, headers=_gh_headers(), timeout=15)
+    if r.status_code == 404:
+        return {}, None
+    r.raise_for_status()
+    d = r.json()
+    return json.loads(base64.b64decode(d["content"]).decode("utf-8")), d["sha"]
+
+
+def _gh_put(path, data, sha):
+    url = f"https://api.github.com/repos/{GITHUB_REPO}/contents/{path}"
+    payload = {
+        "message": "automail: estado pendente do fluxo",
+        "content": base64.b64encode(
+            json.dumps(data, ensure_ascii=False).encode("utf-8")).decode("utf-8"),
+    }
+    if sha:
+        payload["sha"] = sha
+    r = requests.put(url, headers=_gh_headers(), json=payload, timeout=15)
+    return r.status_code in (200, 201)
+
 
 def _pending_load() -> dict:
     try:
         with open(PENDING_FILE, encoding="utf-8") as f:
-            return json.load(f)
+            dados = json.load(f)
+        if dados:
+            return dados
     except Exception:
+        pass
+    try:
+        dados, _sha = _gh_get(PENDING_GH_PATH)
+        try:
+            with open(PENDING_FILE, "w", encoding="utf-8") as f:
+                json.dump(dados, f, ensure_ascii=False)
+        except Exception:
+            pass
+        return dados or {}
+    except Exception as e:
+        print(f"[PENDENTE] falha ao ler GitHub: {e}")
         return {}
 
 
@@ -190,7 +232,14 @@ def _pending_save(dados: dict):
         with open(PENDING_FILE, "w", encoding="utf-8") as f:
             json.dump(dados, f, ensure_ascii=False)
     except Exception as e:
-        print(f"[PENDENTE] falha ao salvar: {e}")
+        print(f"[PENDENTE] falha ao salvar /tmp: {e}")
+    try:
+        _atual, sha = _gh_get(PENDING_GH_PATH)
+        if not _gh_put(PENDING_GH_PATH, dados, sha):
+            _atual, sha = _gh_get(PENDING_GH_PATH)
+            _gh_put(PENDING_GH_PATH, dados, sha)
+    except Exception as e:
+        print(f"[PENDENTE] falha ao salvar GitHub: {e}")
 
 
 def _pending_set(wa_id, entrada: dict):
@@ -224,12 +273,106 @@ def _eh_comando_conhecido(tn: str) -> bool:
         return True
     for prefixo in ("verificar", "status", "nao e spam", "nao eh spam",
                     "arquivar", "ultimos", "limpar", "lixeira",
-                    "pesquisar", "buscar", "escrever"):
+                    "pesquisar", "buscar", "escrever",
+                    "novo email", "novo e-mail", "email para", "e-mail para",
+                    "mandar"):
         if tn.startswith(prefixo):
             return True
     if tn.startswith("mover ") and " para " in tn:
         return True
     return False
+
+
+# ============================================================
+# CONTATOS: procura nomes nos e-mails existentes; escolhe se >1
+# ============================================================
+
+def _coletar_contatos(termo):
+    """Retorna lista [(nome, endereco)] que casam com o termo (primeiro nome vale)."""
+    alvo = _sem_acento((termo or "").lower()).strip()
+    if not alvo:
+        return []
+    primeiro = alvo.split()[0]
+    s = _gmail()
+    achados = {}
+
+    def _varrer(q):
+        resp = s.users().messages().list(userId="me", q=q, maxResults=25).execute()
+        for m in resp.get("messages", []):
+            full = s.users().messages().get(
+                userId="me", id=m["id"], format="metadata",
+                metadataHeaders=["From", "To"]).execute()
+            hdr = {h["name"]: h["value"]
+                   for h in full.get("payload", {}).get("headers", [])}
+            for campo in ("From", "To"):
+                for parte in (hdr.get(campo, "") or "").split(","):
+                    parte = parte.strip()
+                    if not parte:
+                        continue
+                    mm = re.search(r"(.*)<([^>]+)>", parte)
+                    if mm:
+                        nome, addr = mm.group(1).strip(), mm.group(2).strip()
+                    else:
+                        nome, addr = "", parte
+                    if "@" not in addr:
+                        continue
+                    n = _sem_acento(nome.lower())
+                    a = addr.lower()
+                    casa = (alvo in n or alvo in a
+                            or (n.split()[:1] == [primeiro])
+                            or primeiro in a.split("@")[0])
+                    if casa:
+                        anterior = achados.get(addr, "")
+                        if len(nome) > len(anterior):
+                            achados[addr] = nome
+        return bool(achados)
+
+    try:
+        _varrer(termo)
+        if not achados and len(alvo.split()) > 1:
+            _varrer(primeiro)
+    except Exception as e:
+        print(f"[CONTATOS] falha na busca: {e}")
+    return [(nome or addr, addr) for addr, nome in achados.items()]
+
+
+def _pos_para(wa_id, pend):
+    """Depois de definir o destinatário: decide o próximo passo."""
+    if pend.get("etapa") == "editar_para":
+        pend["etapa"] = "confirmar"
+        _pending_set(wa_id, pend)
+        return _msg_confirmar(pend)
+    if pend.get("assunto"):
+        pend["etapa"] = "mensagem"
+        _pending_set(wa_id, pend)
+        return (f"✅ Para: {pend['para']}\n"
+                f"✅ Assunto: {pend['assunto']}\n\n"
+                f"*Agora a mensagem.* (texto ou voz)"), None, None
+    pend["etapa"] = "assunto"
+    _pending_set(wa_id, pend)
+    return (f"✅ Para: {pend['para']}\n\n"
+            f"*Qual o assunto?* (texto ou voz)"), None, None
+
+
+def _avancar_para(wa_id, pend, entrada):
+    """Resolve o destinatário: 0 pede e-mail, 1 segue, >1 mostra lista de escolha."""
+    pend["para_nome"] = entrada
+    matches = _coletar_contatos(entrada)
+    if not matches:
+        _pending_set(wa_id, pend)
+        return (f"🤷 Não achei contato com \"{entrada.strip()}\".\n"
+                f"Mande o e-mail completo (texto ou voz)."), None, None
+    if len(matches) == 1:
+        pend["para"] = matches[0][1]
+        return _pos_para(wa_id, pend)
+    rows = []
+    for nome, addr in matches[:10]:
+        rows.append({"id": f"contato_ok::{addr}",
+                     "title": (nome or addr)[:24],
+                     "description": addr[:72]})
+    _pending_set(wa_id, pend)
+    return (f"👥 Achei {len(matches)} contatos com \"{entrada.strip()}\".\n"
+            f"Toque no certo:"), None, rows
 
 
 # ============================================================
@@ -260,10 +403,14 @@ def _cmd_responder_inicio(msg_id, wa_id):
     return texto, None, None
 
 
-def _cmd_escrever_inicio(wa_id):
-    """Inicia o fluxo de e-mail novo: para -> assunto -> mensagem -> confirmar."""
-    _pending_set(wa_id, {"modo": "compose", "etapa": "para",
-                         "para": "", "assunto": "", "texto": ""})
+def _cmd_escrever_inicio(wa_id, para_nome="", assunto=""):
+    """Inicia e-mail novo. Se vier nome/assunto na frase, já adianta."""
+    pend = {"modo": "compose", "etapa": "para",
+            "para": "", "assunto": assunto, "texto": "",
+            "para_nome": para_nome}
+    _pending_set(wa_id, pend)
+    if para_nome:
+        return _avancar_para(wa_id, pend, para_nome)
     texto = (
         f"✍️ *Escrever Novo*\n"
         f"━━━━━━━━━━━━━━━━━━\n"
@@ -274,35 +421,19 @@ def _cmd_escrever_inicio(wa_id):
     return texto, None, None
 
 
-def _resolver_contato(entrada):
-    """Se tiver @, usa como endereço. Senão procura o nome nos e-mails antigos."""
-    entrada = (entrada or "").strip()
-    if not entrada:
-        return None
-    if "@" in entrada:
-        return _extrair_endereco(entrada)
-    alvo = _sem_acento(entrada.lower())
-    s = _gmail()
-    resp = s.users().messages().list(userId="me", q=entrada, maxResults=10).execute()
-    for m in resp.get("messages", []):
-        full = s.users().messages().get(
-            userId="me", id=m["id"], format="metadata",
-            metadataHeaders=["From", "To"]).execute()
-        hdr = {h["name"]: h["value"]
-               for h in full.get("payload", {}).get("headers", [])}
-        for campo in ("From", "To"):
-            for parte in (hdr.get(campo, "") or "").split(","):
-                parte = parte.strip()
-                if not parte:
-                    continue
-                mm = re.search(r"(.*)<([^>]+)>", parte)
-                if mm:
-                    nome, addr = mm.group(1), mm.group(2).strip()
-                else:
-                    nome, addr = "", parte
-                if alvo and (alvo in _sem_acento(nome.lower())
-                             or alvo in _sem_acento(addr.lower())):
-                    return addr
+def _parse_compose_nl(tn):
+    """Entende frase natural: 'novo e-mail para X com o assunto Y'."""
+    for pat in (r"^novo e-?mail para (.+)$",
+                r"^e-?mail para (.+)$",
+                r"^mandar (?:um )?e-?mail para (.+)$",
+                r"^escrever (?:um )?(?:e-?mail )?para (.+)$"):
+        m = re.match(pat, tn)
+        if m:
+            resto = m.group(1)
+            partes = re.split(r" com o assunto ", resto, maxsplit=1)
+            nome = partes[0].strip()
+            assunto = partes[1].strip() if len(partes) > 1 else ""
+            return nome, assunto
     return None
 
 
@@ -378,7 +509,7 @@ def _processar_entrada(wa_id, texto, voz):
     pend = _pending_get(wa_id)
     if not pend:
         return False
-    tn = _sem_acento(texto.strip().lower())
+    tn = _norm_cmd(texto.strip().lower())
     if tn in ("cancelar", "cancela"):
         _pending_clear(wa_id)
         send_wa(wa_id, "ℹ️ Cancelado. Nada foi enviado.")
@@ -388,7 +519,6 @@ def _processar_entrada(wa_id, texto, voz):
         return False  # segue para o interpretador de comandos
 
     etapa = pend.get("etapa", "")
-    modo = pend.get("modo", "reply")
 
     # ---- resposta: texto digitado envia na hora; voz confirma ----
     if etapa in ("reply_texto", "reply_editar", "confirmar_reply"):
@@ -413,23 +543,9 @@ def _processar_entrada(wa_id, texto, voz):
 
     # ---- compose: campo a campo ----
     if etapa in ("para", "editar_para"):
-        addr = _resolver_contato(texto)
-        if not addr:
-            send_wa(wa_id,
-                    f"🤷 Não achei contato com \"{texto.strip()}\".\n"
-                    f"Mande o e-mail completo (texto ou voz).")
-            return True
-        pend["para"] = addr
-        if etapa == "editar_para":
-            pend["etapa"] = "confirmar"
-            _pending_set(wa_id, pend)
-            corpo, botoes, _ = _msg_confirmar(pend)
-            send_wa(wa_id, corpo, buttons=botoes)
-        else:
-            pend["etapa"] = "assunto"
-            _pending_set(wa_id, pend)
-            send_wa(wa_id,
-                    f"✅ Para: {addr}\n\n*Qual o assunto?* (texto ou voz)")
+        resultado = _avancar_para(wa_id, pend, texto)
+        corpo, botoes, lista = resultado
+        send_wa(wa_id, corpo, buttons=botoes, list_items=lista)
         return True
 
     if etapa in ("assunto", "editar_assunto"):
@@ -910,6 +1026,14 @@ def handle_button_click(button_id: str, wa_id: str):
     if tipo == "responder":
         return _cmd_responder_inicio(valor, wa_id)
 
+    # Escolha de contato (quando há mais de um com o mesmo nome)
+    if tipo == "contato_ok":
+        pend = _pending_get(wa_id)
+        if not pend:
+            return "⚠️ Nada pendente. Comece de novo com Escrever Novo.", None, None
+        pend["para"] = valor
+        return _pos_para(wa_id, pend)
+
     # ---- Confirmação de envio (resposta por voz / e-mail novo) ----
     if tipo == "conf_enviar":
         pend = _pending_get(wa_id)
@@ -1149,7 +1273,7 @@ class handler(BaseHTTPRequestHandler):
 
         stripped = texto.strip()
         t = stripped.lower()
-        tn = _sem_acento(t)
+        tn = _norm_cmd(t)
         reply_result = None
 
         if tn in ("ajuda", "help", "?"):
@@ -1175,6 +1299,9 @@ class handler(BaseHTTPRequestHandler):
             prefix_len = len("pesquisar") if tn.startswith("pesquisar") else len("buscar")
             termo = stripped[prefix_len:].strip()
             reply_result = _cmd_pesquisar(termo)
+        elif _parse_compose_nl(tn):
+            nome, assunto = _parse_compose_nl(tn)
+            reply_result = _cmd_escrever_inicio(wa_id, nome, assunto)
         elif tn.startswith("escrever"):
             reply_result = _cmd_escrever_inicio(wa_id)
         elif tn.startswith("limpar"):

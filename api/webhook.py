@@ -77,6 +77,15 @@ def _sem_acento(s: str) -> str:
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
 
 
+def _extrair_endereco(texto: str) -> str:
+    """Retorna só o endereço, ignorando o nome de exibição."""
+    texto = (texto or "").strip().lower()
+    m = re.search(r"<([^>]+)>", texto)
+    if m:
+        return m.group(1).strip()
+    return texto.strip()
+
+
 def _fmt_data(data_str: str) -> str:
     """Converte a data do e-mail (fuso de quem enviou) para Brasília (dd/mm hh:mm)."""
     if not data_str:
@@ -164,7 +173,8 @@ def _transcrever_audio(conteudo, mime):
 
 
 # ============================================================
-# RESPOSTA PENDENTE (memória temporária em /tmp, 10 min)
+# PENDÊNCIA (memória temporária em /tmp, 10 min)
+# modos: reply (responder e-mail) | compose (escrever novo)
 # ============================================================
 
 def _pending_load() -> dict:
@@ -183,10 +193,10 @@ def _pending_save(dados: dict):
         print(f"[PENDENTE] falha ao salvar: {e}")
 
 
-def _pending_set(wa_id, msg_id, de, assunto):
+def _pending_set(wa_id, entrada: dict):
     dados = _pending_load()
-    dados[wa_id] = {"msg_id": msg_id, "de": de, "assunto": assunto,
-                    "ts": time.time()}
+    entrada["ts"] = time.time()
+    dados[wa_id] = entrada
     _pending_save(dados)
 
 
@@ -214,13 +224,17 @@ def _eh_comando_conhecido(tn: str) -> bool:
         return True
     for prefixo in ("verificar", "status", "nao e spam", "nao eh spam",
                     "arquivar", "ultimos", "limpar", "lixeira",
-                    "pesquisar", "buscar"):
+                    "pesquisar", "buscar", "escrever"):
         if tn.startswith(prefixo):
             return True
     if tn.startswith("mover ") and " para " in tn:
         return True
     return False
 
+
+# ============================================================
+# RESPONDER / ESCREVER NOVO
+# ============================================================
 
 def _cmd_responder_inicio(msg_id, wa_id):
     """Guarda o e-mail alvo e pede o texto da resposta."""
@@ -232,16 +246,90 @@ def _cmd_responder_inicio(msg_id, wa_id):
            for h in full.get("payload", {}).get("headers", [])}
     de = hdr.get("From", "?")
     assunto = hdr.get("Subject", "?")
-    _pending_set(wa_id, msg_id, de, assunto)
+    _pending_set(wa_id, {"modo": "reply", "etapa": "reply_texto",
+                         "msg_id": msg_id, "de": de, "assunto": assunto})
     texto = (
         f"✍️ *Responder*\n"
         f"━━━━━━━━━━━━━━━━━━\n"
         f"*Para:* {de}\n"
         f"*Assunto:* {assunto[:60]}\n\n"
-        f"Escreva a resposta na próxima mensagem.\n"
+        f"Escreva a resposta na próxima mensagem (texto ou voz).\n"
+        f"Por voz, você confere antes de enviar.\n"
         f"Para desistir, digite: cancelar"
     )
     return texto, None, None
+
+
+def _cmd_escrever_inicio(wa_id):
+    """Inicia o fluxo de e-mail novo: para -> assunto -> mensagem -> confirmar."""
+    _pending_set(wa_id, {"modo": "compose", "etapa": "para",
+                         "para": "", "assunto": "", "texto": ""})
+    texto = (
+        f"✍️ *Escrever Novo*\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"*Para quem?* Mande o e-mail ou o nome do contato\n"
+        f"(texto ou voz). Ex: ayla  ou  nome@dominio.com\n\n"
+        f"Para desistir, digite: cancelar"
+    )
+    return texto, None, None
+
+
+def _resolver_contato(entrada):
+    """Se tiver @, usa como endereço. Senão procura o nome nos e-mails antigos."""
+    entrada = (entrada or "").strip()
+    if not entrada:
+        return None
+    if "@" in entrada:
+        return _extrair_endereco(entrada)
+    alvo = _sem_acento(entrada.lower())
+    s = _gmail()
+    resp = s.users().messages().list(userId="me", q=entrada, maxResults=10).execute()
+    for m in resp.get("messages", []):
+        full = s.users().messages().get(
+            userId="me", id=m["id"], format="metadata",
+            metadataHeaders=["From", "To"]).execute()
+        hdr = {h["name"]: h["value"]
+               for h in full.get("payload", {}).get("headers", [])}
+        for campo in ("From", "To"):
+            for parte in (hdr.get(campo, "") or "").split(","):
+                parte = parte.strip()
+                if not parte:
+                    continue
+                mm = re.search(r"(.*)<([^>]+)>", parte)
+                if mm:
+                    nome, addr = mm.group(1), mm.group(2).strip()
+                else:
+                    nome, addr = "", parte
+                if alvo and (alvo in _sem_acento(nome.lower())
+                             or alvo in _sem_acento(addr.lower())):
+                    return addr
+    return None
+
+
+def _msg_confirmar(pend):
+    """Tela de confirmação com botões Enviar / Editar / Cancelar."""
+    if pend.get("modo") == "reply":
+        corpo = (
+            f"✉️ *Conferir resposta*\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"*Para:* {pend.get('de', '?')}\n"
+            f"*Assunto:* {pend.get('assunto', '?')[:60]}\n\n"
+            f"{pend.get('texto', '')}"
+        )
+    else:
+        corpo = (
+            f"✉️ *Conferir e-mail novo*\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"*Para:* {pend.get('para', '?')}\n"
+            f"*Assunto:* {pend.get('assunto', '?')}\n\n"
+            f"{pend.get('texto', '')}"
+        )
+    buttons = [
+        {"id": "conf_enviar", "title": "✅ Enviar assim"},
+        {"id": "conf_editar", "title": "✏️ Editar"},
+        {"id": "conf_cancelar", "title": "❌ Cancelar"},
+    ]
+    return corpo, buttons, None
 
 
 def _enviar_resposta(msg_id, texto):
@@ -270,6 +358,104 @@ def _enviar_resposta(msg_id, texto):
         userId="me",
         body={"raw": raw, "threadId": full.get("threadId")}).execute()
     return de, assunto
+
+
+def _enviar_novo(para, assunto, texto):
+    """Envia um e-mail novo (sem thread)."""
+    s = _gmail()
+    perfil = s.users().getProfile(userId="me").execute()
+    mime = MIMEText(texto, "plain", "utf-8")
+    mime["To"] = para
+    mime["From"] = perfil.get("emailAddress", "")
+    mime["Subject"] = assunto
+    raw = base64.urlsafe_b64encode(mime.as_bytes()).decode()
+    s.users().messages().send(userId="me", body={"raw": raw}).execute()
+    return para, assunto
+
+
+def _processar_entrada(wa_id, texto, voz):
+    """Máquina de estados da pendência (reply/compose). Retorna True se consumiu."""
+    pend = _pending_get(wa_id)
+    if not pend:
+        return False
+    tn = _sem_acento(texto.strip().lower())
+    if tn in ("cancelar", "cancela"):
+        _pending_clear(wa_id)
+        send_wa(wa_id, "ℹ️ Cancelado. Nada foi enviado.")
+        return True
+    if _eh_comando_conhecido(tn):
+        _pending_clear(wa_id)
+        return False  # segue para o interpretador de comandos
+
+    etapa = pend.get("etapa", "")
+    modo = pend.get("modo", "reply")
+
+    # ---- resposta: texto digitado envia na hora; voz confirma ----
+    if etapa in ("reply_texto", "reply_editar", "confirmar_reply"):
+        pend["texto"] = texto.strip()
+        if voz or etapa in ("reply_editar", "confirmar_reply"):
+            pend["etapa"] = "confirmar_reply"
+            _pending_set(wa_id, pend)
+            corpo, botoes, _ = _msg_confirmar(pend)
+            send_wa(wa_id, corpo, buttons=botoes)
+            return True
+        _pending_clear(wa_id)
+        try:
+            de, assunto = _enviar_resposta(pend["msg_id"], pend["texto"])
+            send_wa(wa_id,
+                    f"✅ *Resposta enviada*\n"
+                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"*Para:* {de}\n"
+                    f"*Assunto:* {assunto[:60]}")
+        except Exception as e:
+            send_wa(wa_id, f"⚠️ Falha ao enviar resposta: {str(e)[:80]}")
+        return True
+
+    # ---- compose: campo a campo ----
+    if etapa in ("para", "editar_para"):
+        addr = _resolver_contato(texto)
+        if not addr:
+            send_wa(wa_id,
+                    f"🤷 Não achei contato com \"{texto.strip()}\".\n"
+                    f"Mande o e-mail completo (texto ou voz).")
+            return True
+        pend["para"] = addr
+        if etapa == "editar_para":
+            pend["etapa"] = "confirmar"
+            _pending_set(wa_id, pend)
+            corpo, botoes, _ = _msg_confirmar(pend)
+            send_wa(wa_id, corpo, buttons=botoes)
+        else:
+            pend["etapa"] = "assunto"
+            _pending_set(wa_id, pend)
+            send_wa(wa_id,
+                    f"✅ Para: {addr}\n\n*Qual o assunto?* (texto ou voz)")
+        return True
+
+    if etapa in ("assunto", "editar_assunto"):
+        pend["assunto"] = texto.strip()
+        if etapa == "editar_assunto":
+            pend["etapa"] = "confirmar"
+            _pending_set(wa_id, pend)
+            corpo, botoes, _ = _msg_confirmar(pend)
+            send_wa(wa_id, corpo, buttons=botoes)
+        else:
+            pend["etapa"] = "mensagem"
+            _pending_set(wa_id, pend)
+            send_wa(wa_id,
+                    f"✅ Assunto: {pend['assunto']}\n\n"
+                    f"*Agora a mensagem.* (texto ou voz)")
+        return True
+
+    if etapa in ("mensagem", "editar_msg", "confirmar"):
+        pend["texto"] = texto.strip()
+        pend["etapa"] = "confirmar"
+        _pending_set(wa_id, pend)
+        corpo, botoes, _ = _msg_confirmar(pend)
+        send_wa(wa_id, corpo, buttons=botoes)
+        return True
+
+    return False
 
 
 def send_wa(to, text, buttons=None, list_items=None, header="", footer=""):
@@ -381,6 +567,8 @@ def _cmd_menu_comandos():
         {"id": "cmd_ultimos::5", "title": "📥 Últimos 5", "description": "Lista os 5 recentes"},
         {"id": "cmd_pesquisar_help", "title": "🔎 Pesquisar e Responder",
          "description": "Acha um email e responde"},
+        {"id": "cmd_escrever", "title": "✍️ Escrever Novo",
+         "description": "Email novo por texto ou voz"},
         {"id": "menu_lixeira", "title": "🗑️ Lixeira", "description": "Ver / recuperar recentes"},
         {"id": "cmd_naospam", "title": "✅ Não é spam", "description": "Tira do Spam (precisa termo)"},
         {"id": "cmd_mover_help", "title": "📁 Mover", "description": "Move email (termo + pasta)"},
@@ -681,6 +869,8 @@ def handle_button_click(button_id: str, wa_id: str):
         return _cmd_ultimos(n)
     if tipo == "cmd_lixeira":
         return _cmd_lixeira()
+    if tipo == "cmd_escrever":
+        return _cmd_escrever_inicio(wa_id)
 
     # Comandos que precisam de argumento: orientam como digitar
     if tipo == "cmd_naospam":
@@ -716,11 +906,66 @@ def handle_button_click(button_id: str, wa_id: str):
     if tipo == "pesq_resp":
         return _cmd_responder_inicio(valor, wa_id)
 
-    # Responder a um e-mail (botão novo dos alertas)
+    # Responder a um e-mail (botão dos alertas)
     if tipo == "responder":
         return _cmd_responder_inicio(valor, wa_id)
 
-    # Regras de remetentes (agora persistidas no GitHub via rules_store)
+    # ---- Confirmação de envio (resposta por voz / e-mail novo) ----
+    if tipo == "conf_enviar":
+        pend = _pending_get(wa_id)
+        if not pend:
+            return "⚠️ Nada pendente para enviar. Comece de novo.", None, None
+        _pending_clear(wa_id)
+        try:
+            if pend.get("modo") == "reply":
+                de, assunto = _enviar_resposta(pend["msg_id"], pend.get("texto", ""))
+                return (f"✅ *Resposta enviada*\n"
+                        f"━━━━━━━━━━━━━━━━━━\n"
+                        f"*Para:* {de}\n"
+                        f"*Assunto:* {assunto[:60]}"), None, None
+            de, assunto = _enviar_novo(pend.get("para", ""),
+                                       pend.get("assunto", ""),
+                                       pend.get("texto", ""))
+            return (f"✅ *E-mail enviado*\n"
+                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"*Para:* {de}\n"
+                    f"*Assunto:* {assunto[:60]}"), None, None
+        except Exception as e:
+            return f"⚠️ Falha ao enviar: {str(e)[:80]}", None, None
+
+    if tipo == "conf_cancelar":
+        _pending_clear(wa_id)
+        return "ℹ️ Cancelado. Nada foi enviado.", None, None
+
+    if tipo == "conf_editar":
+        pend = _pending_get(wa_id)
+        if not pend:
+            return "⚠️ Nada pendente para editar.", None, None
+        if pend.get("modo") == "reply":
+            pend["etapa"] = "reply_editar"
+            _pending_set(wa_id, pend)
+            return ("✏️ Mande o novo texto da resposta (texto ou voz).\n"
+                    "Depois você confere de novo antes de enviar."), None, None
+        buttons = [
+            {"id": "edit_para", "title": "👤 Para"},
+            {"id": "edit_assunto", "title": "📝 Assunto"},
+            {"id": "edit_msg", "title": "💬 Mensagem"},
+        ]
+        return "✏️ O que quer corrigir?", buttons, None
+
+    if tipo in ("edit_para", "edit_assunto", "edit_msg"):
+        pend = _pending_get(wa_id)
+        if not pend:
+            return "⚠️ Nada pendente para editar.", None, None
+        mapa = {"edit_para": ("editar_para", "*Para quem?* (e-mail ou nome, texto ou voz)"),
+                "edit_assunto": ("editar_assunto", "*Qual o novo assunto?* (texto ou voz)"),
+                "edit_msg": ("editar_msg", "*Mande a nova mensagem.* (texto ou voz)")}
+        etapa, pergunta = mapa[tipo]
+        pend["etapa"] = etapa
+        _pending_set(wa_id, pend)
+        return f"✏️ {pergunta}", None, None
+
+    # Regras de remetentes (persistidas no GitHub via rules_store)
     if tipo == "seguro":
         sender = valor
         rules = load_rules()
@@ -862,6 +1107,7 @@ class handler(BaseHTTPRequestHandler):
             return
 
         # Caso 2: Texto ou ÁUDIO (áudio vira texto e segue o mesmo caminho)
+        voz = False
         if msg_type == "audio":
             media_id = (msg.get("audio") or {}).get("id", "")
             if not media_id:
@@ -881,6 +1127,7 @@ class handler(BaseHTTPRequestHandler):
                 self._resp(200, "ok")
                 return
             send_wa(wa_id, f"🎙️ Ouvi: \"{texto}\"")
+            voz = True
         elif msg_type == "text":
             texto = (msg.get("text") or {}).get("body", "").strip()
         else:
@@ -888,37 +1135,17 @@ class handler(BaseHTTPRequestHandler):
             self._resp(200, "ok")
             return
 
-        print(f"👤 wa_id: {wa_id} | 💬 text: '{texto}'")
+        print(f"👤 wa_id: {wa_id} | 💬 text: '{texto}' | voz: {voz}")
 
         if not texto:
             print("⚠️ Texto vazio, ignorando")
             self._resp(200, "ok")
             return
 
-        # Caso 2a: existe uma resposta pendente (botão Responder foi clicado)
-        pend = _pending_get(wa_id)
-        if pend:
-            t_pend = texto.strip().lower()
-            if t_pend in ("cancelar", "cancela"):
-                _pending_clear(wa_id)
-                send_wa(wa_id, "ℹ️ Resposta cancelada.")
-                self._resp(200, "ok")
-                return
-            if not _eh_comando_conhecido(_sem_acento(t_pend)):
-                _pending_clear(wa_id)
-                try:
-                    de, assunto = _enviar_resposta(pend["msg_id"], texto.strip())
-                    send_wa(wa_id,
-                            f"✅ *Resposta enviada*\n"
-                            f"━━━━━━━━━━━━━━━━━━\n"
-                            f"*Para:* {de}\n"
-                            f"*Assunto:* {assunto[:60]}")
-                except Exception as e:
-                    send_wa(wa_id, f"⚠️ Falha ao enviar resposta: {str(e)[:80]}")
-                self._resp(200, "ok")
-                return
-            # Era um comando: descarta a pendência e segue o fluxo normal
-            _pending_clear(wa_id)
+        # Caso 2a: máquina de estados da pendência (reply / compose)
+        if _processar_entrada(wa_id, texto, voz):
+            self._resp(200, "ok")
+            return
 
         stripped = texto.strip()
         t = stripped.lower()
@@ -948,6 +1175,8 @@ class handler(BaseHTTPRequestHandler):
             prefix_len = len("pesquisar") if tn.startswith("pesquisar") else len("buscar")
             termo = stripped[prefix_len:].strip()
             reply_result = _cmd_pesquisar(termo)
+        elif tn.startswith("escrever"):
+            reply_result = _cmd_escrever_inicio(wa_id)
         elif tn.startswith("limpar"):
             data_arg = stripped[len("limpar"):].strip()
             reply_result = _cmd_limpar(data_arg)

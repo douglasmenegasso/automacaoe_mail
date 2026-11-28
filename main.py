@@ -115,7 +115,7 @@ def _format_alerta(data: dict, resultado: dict, pasta_nome: str, emoji: str) -> 
     buttons = [
         {"id": f"seguro::{data['from']}", "title": "✅ Marcar Seguro"},
         {"id": f"spam_remetente::{data['from']}", "title": "🚫 Bloquear Remetente"},
-        {"id": f"mover_pasta::{data['id']}", "title": "📁 Mover p/ Pasta"},
+        {"id": f"responder::{data['id']}", "title": "✉️ Responder"},
     ]
     
     return texto, buttons

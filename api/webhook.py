@@ -144,25 +144,78 @@ def _sync_spam_nativo(service, mid, alvo_eh_spam):
 
 
 # ============================================================
-# ASSINATURA / PROPAGANDA (rodapé de todo e-mail enviado)
+# E-MAIL COM MARCA: cabeçalho, corpo e rodapé colorido
 # ============================================================
 
+def _html_email(texto):
+    """Cartão HTML do e-mail, seguro para Gmail/Outlook/Apple Mail.
+
+    Layout em tabelas + estilos inline; gradientes com cor sólida de reserva
+    (Outlook ignora background-image e usa o bgcolor).
+    """
+    corpo = html_escape(texto).replace("\n", "<br>\n")
+    return (
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        'style="background-color:#f3f1fc;padding:28px 12px;">'
+        '<tr><td align="center">'
+        '<table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0" '
+        'style="width:600px;max-width:600px;border-radius:16px;overflow:hidden;'
+        'box-shadow:0 8px 28px rgba(20,18,39,.14);">'
+        '<tr><td bgcolor="#4c2fd0" style="background-color:#4c2fd0;'
+        'background-image:linear-gradient(100deg,#4c2fd0 0%,#6d28d9 55%,#7c5cff 100%);'
+        'padding:22px 30px;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+        '<td style="font-family:Arial,Helvetica,sans-serif;font-size:20px;font-weight:bold;'
+        'color:#ffffff;">&#128236; AutoMail</td>'
+        '<td align="right" style="font-family:Arial,Helvetica,sans-serif;font-size:10.5px;'
+        'letter-spacing:1.2px;color:#ded5ff;font-weight:bold;">IA + WHATSAPP</td>'
+        '</tr></table>'
+        '<div style="font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#ded5ff;'
+        'margin-top:5px;">sua caixa de entrada, organizada sob comando</div>'
+        '</td></tr>'
+        '<tr><td bgcolor="#ec4899" style="background-color:#ec4899;'
+        'background-image:linear-gradient(90deg,#7c5cff 0%,#ec4899 35%,#ffb020 70%,#2dd4bf 100%);'
+        'height:4px;line-height:4px;font-size:0;">&nbsp;</td></tr>'
+        '<tr><td bgcolor="#ffffff" style="background-color:#ffffff;padding:30px 32px;'
+        'font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.75;color:#242838;">'
+        f'{corpo}'
+        '</td></tr>'
+        '<tr><td bgcolor="#141a2e" style="background-color:#141a2e;padding:22px 30px;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>'
+        '<td valign="middle" style="font-family:Arial,Helvetica,sans-serif;font-size:12.5px;'
+        'line-height:1.65;color:#b9b3d9;">'
+        'Esse e-mail foi enviado por <b style="color:#ffffff;">AutoMail</b> via WhatsApp.<br>'
+        '<span style="color:#8f89b8;">Classifica, responde e organiza sua caixa de e-mail.</span>'
+        '</td>'
+        '<td align="right" valign="middle" style="padding-left:18px;">'
+        f'<a href="{SITE_URL}" target="_blank" rel="noopener" '
+        'style="display:inline-block;background-color:#2dd4bf;'
+        'background-image:linear-gradient(90deg,#2dd4bf,#4ade80);color:#06210f;'
+        'font-family:Arial,Helvetica,sans-serif;font-size:12.5px;font-weight:bold;'
+        'text-decoration:none;padding:11px 20px;border-radius:999px;white-space:nowrap;">'
+        'Saiba mais &#8594;</a>'
+        '</td></tr></table>'
+        '<div style="margin-top:14px;font-family:Arial,Helvetica,sans-serif;font-size:10.5px;'
+        'color:#8f89b8;">'
+        '<span style="color:#7c5cff;">&#9679;</span>&nbsp;'
+        '<span style="color:#ec4899;">&#9679;</span>&nbsp;'
+        '<span style="color:#ffb020;">&#9679;</span>&nbsp;'
+        '<span style="color:#2dd4bf;">&#9679;</span>&nbsp;&nbsp;'
+        'AutoMail &middot; automa&ccedil;&atilde;o de e-mail com IA e WhatsApp'
+        '</div>'
+        '</td></tr>'
+        '</table>'
+        '</td></tr></table>'
+    )
+
+
 def _mime_com_assinatura(texto):
-    """Monta o e-mail em duas versões: texto puro e HTML com link mascarado."""
+    """Duas versões: texto puro (com URL) e HTML com a marca e link mascarado."""
     plain = (texto.rstrip() + "\n\n-- \n" + ASSINATURA_TXT
              + "\nSaiba mais: " + SITE_URL)
-    corpo_html = html_escape(texto).replace("\n", "<br>\n")
-    html = (
-        '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#222;">'
-        f'{corpo_html}</div>'
-        '<div style="border-top:1px solid #dddddd;margin-top:16px;padding-top:8px;'
-        'font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#888888;">'
-        f'{html_escape(ASSINATURA_TXT)} '
-        f'<a href="{SITE_URL}" style="color:#888888;">Saiba mais</a></div>'
-    )
     msg = MIMEMultipart("alternative")
     msg.attach(MIMEText(plain, "plain", "utf-8"))
-    msg.attach(MIMEText(html, "html", "utf-8"))
+    msg.attach(MIMEText(_html_email(texto), "html", "utf-8"))
     return msg
 
 
@@ -512,7 +565,7 @@ def _msg_confirmar(pend):
 
 
 def _enviar_resposta(msg_id, texto):
-    """Envia a resposta na mesma conversa (thread), com assinatura."""
+    """Envia a resposta na mesma conversa (thread), com a marca."""
     s = _gmail()
     full = s.users().messages().get(
         userId="me", id=msg_id, format="metadata",
@@ -540,7 +593,7 @@ def _enviar_resposta(msg_id, texto):
 
 
 def _enviar_novo(para, assunto, texto):
-    """Envia um e-mail novo (sem thread), com assinatura."""
+    """Envia um e-mail novo (sem thread), com a marca."""
     s = _gmail()
     perfil = s.users().getProfile(userId="me").execute()
     mime = _mime_com_assinatura(texto)

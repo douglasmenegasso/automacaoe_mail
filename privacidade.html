@@ -36,6 +36,20 @@
   strong{color:var(--ink)}
   a{color:var(--teal)}
   footer{color:var(--muted);font-size:13px;text-align:center;padding:26px}
+  .svc{display:grid;gap:10px;margin-top:6px}
+  .svcrow{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
+    background:rgba(11,14,26,.5);border:1px solid var(--line);border-radius:12px;padding:12px 16px}
+  .svcrow .nome{color:var(--ink);font-weight:700;font-size:15px}
+  .svcrow .desc{flex-basis:100%;color:var(--muted);font-size:13.5px}
+  .tag{padding:4px 12px;border-radius:999px;font-size:12px;font-weight:700;white-space:nowrap}
+  .ok{background:rgba(45,212,191,.15);color:var(--teal);border:1px solid rgba(45,212,191,.4)}
+  .wip{background:rgba(255,176,32,.15);color:var(--amber);border:1px solid rgba(255,176,32,.4)}
+  .plan{background:rgba(124,92,255,.15);color:#b3a1ff;border:1px solid rgba(124,92,255,.4)}
+  .study{background:rgba(255,255,255,.06);color:var(--muted);border:1px solid var(--line)}
+  .cta{display:flex;gap:12px;flex-wrap:wrap;margin-top:10px}
+  .btn{display:inline-block;padding:10px 18px;border-radius:12px;font-weight:700;font-size:14px;text-decoration:none}
+  .btn-wa{background:linear-gradient(90deg,#22c55e,#4ade80);color:#06210f}
+  .btn-mail{background:linear-gradient(90deg,var(--violet),var(--teal));color:#0b0e1a}
 </style>
 </head>
 <body>
@@ -46,47 +60,80 @@
 </header>
 <main>
   <h1>Política de <em>Privacidade</em></h1>
-  <p class="upd">Última atualização: 27 de novembro de 2026</p>
+  <p class="upd">Última atualização: novembro de 2026</p>
 
   <section><h2>1. Quem somos</h2>
-    <p>O <strong>AutoMail</strong> é uma ferramenta de uso pessoal e privado, mantida por
-    Douglas Menegasso para organizar a sua própria caixa de entrada Gmail. Não é um serviço
-    público nem comercial.</p></section>
+    <p>O <strong>AutoMail</strong> é um serviço de automação de e-mail criado e mantido por
+    <strong>Douglas Menegasso</strong>, no Brasil. Ele organiza, classifica e responde e-mails da
+    <strong>sua conta de e-mail</strong> a partir dos comandos que você envia pelo WhatsApp —
+    por texto, por botões ou por voz. O serviço é prestado mediante contato direto e combinado
+    entre as partes; esta política explica quais dados são tratados e como.</p></section>
 
   <section><h2>2. Quais dados são acessados</h2>
     <ul>
-      <li>Conteúdo dos e-mails (remetente, assunto, corpo) da conta Gmail autorizada;</li>
+      <li>Conteúdo dos e-mails (remetente, assunto, corpo) da <strong>conta de e-mail autorizada</strong>;</li>
       <li>Metadados necessários para classificar, etiquetar, arquivar, mover ou excluir mensagens;</li>
-      <li>Comandos enviados pelo próprio usuário via WhatsApp.</li>
+      <li>Comandos, mensagens e <strong>áudios</strong> enviados pelo usuário via WhatsApp (o áudio é transcrito para texto);</li>
+      <li>Credenciais de acesso (tokens) emitidas pelo provedor de e-mail, guardadas em cofres de segredos.</li>
     </ul></section>
 
   <section><h2>3. Para que usamos</h2>
     <p>Exclusivamente para executar as ações solicitadas pelo usuário: classificar e-mails por
     categoria, aplicar etiquetas, mover para pastas, arquivar, enviar à lixeira ou excluir,
-    e responder com resumos e confirmações.</p></section>
+    responder e escrever e-mails, pesquisar mensagens e devolver resumos e confirmações.
+    Nada é apagado ou enviado sem o comando ou a confirmação do usuário.</p></section>
 
   <section><h2>4. Compartilhamento</h2>
     <p><strong>Nenhum dado é vendido, alugado ou compartilhado com terceiros</strong>, nem usado
-    para publicidade. O processamento de classificação ocorre em provedores de IA apenas para
-    gerar a categoria do e-mail, sem retenção dos conteúdo por este aplicativo.</p></section>
+    para publicidade. O processamento ocorre apenas nos provedores necessários à operação:
+    inteligência artificial (Google Gemini e Groq) para classificar e resumir, Groq (Whisper)
+    para transcrever áudio, e infraestrutura (Vercel e GitHub) para executar as rotinas.
+    O aplicativo não retém o conteúdo dos e-mails em banco próprio.</p></section>
 
   <section><h2>5. Retenção e exclusão</h2>
     <p>O AutoMail não mantém banco de dados próprio com o conteúdo dos e-mails. As mensagens
-    permanecem na conta Gmail do usuário; exclusões seguem exatamente o comando confirmado
-    (lixeira recuperável por 30 dias ou exclusão permanente).</p></section>
+    permanecem na <strong>conta de e-mail do usuário</strong>; exclusões seguem exatamente o
+    comando confirmado (lixeira recuperável ou exclusão permanente). Regras de remetentes e o
+    estado de um fluxo em andamento são os únicos dados persistidos pelo aplicativo; o estado
+    de fluxo expira em cerca de 10 minutos.</p></section>
 
   <section><h2>6. Segurança</h2>
-    <p>O acesso usa OAuth 2.0 com token restrito à conta do proprietário, armazenado como
-    segredo de infraestrutura. O acesso pode ser revogado a qualquer momento nas
-    configurações de segurança da conta Google.</p></section>
+    <p>O acesso usa autorização oficial do provedor (OAuth 2.0 ou credencial equivalente),
+    com token restrito à conta autorizada e armazenado como segredo de infraestrutura —
+    <strong>nunca a senha do usuário</strong>. O acesso pode ser revogado a qualquer momento
+    nas configurações de segurança do provedor de e-mail. Ações destrutivas exigem confirmação
+    explícita e respostas por voz passam por conferência antes do envio.</p></section>
 
   <section><h2>7. Seus direitos</h2>
-    <p>Por ser o único usuário e proprietário dos dados, você pode interromper o processamento,
-    revogar o acesso OAuth e excluir quaisquer mensagens a qualquer momento.</p></section>
+    <p>Você pode interromper o processamento, revogar o acesso do AutoMail à sua conta,
+    excluir mensagens e pedir a remoção das regras e estados armazenados, a qualquer momento,
+    pelo contato abaixo.</p></section>
 
-  <section><h2>8. Contato</h2>
-    <p>Dúvidas sobre esta política: <a href="mailto:douglas.menegasso@gmail.com">douglas.menegasso@gmail.com</a>.</p></section>
+  <section><h2>8. Atualizações e serviços de e-mail</h2>
+    <p>O AutoMail foi desenhado para funcionar com qualquer provedor de e-mail suportado.
+    Estágio atual de cada um:</p>
+    <div class="svc">
+      <div class="svcrow"><span class="nome">Gmail (Google)</span><span class="tag ok">Disponível e funcional</span>
+        <span class="desc">Classificação, respostas, escrita, pesquisa, organização e limpeza em operação.</span></div>
+      <div class="svcrow"><span class="nome">Hotmail / Outlook (Microsoft)</span><span class="tag wip">Em implantação</span>
+        <span class="desc">Integração em desenvolvimento; liberada após testes de ponta a ponta.</span></div>
+      <div class="svcrow"><span class="nome">Outros provedores via IMAP</span><span class="tag plan">Planejado</span>
+        <span class="desc">Provedores regionais e corporativos que expõem IMAP/SMTP.</span></div>
+      <div class="svcrow"><span class="nome">Clientes locais com servidor POP3</span><span class="tag study">Em estudo · testes futuros</span>
+        <span class="desc">Ambientes locais de e-mail com POP3 serão avaliados em testes dedicados.</span></div>
+    </div>
+    <p style="margin-top:12px">Mudanças relevantes nesta política são publicadas nesta página,
+    com a data de atualização no topo.</p></section>
+
+  <section><h2>9. Contato</h2>
+    <p>Dúvidas sobre esta política ou sobre o serviço:</p>
+    <div class="cta">
+      <a class="btn btn-wa" href="https://wa.me/5541996427444" target="_blank" rel="noopener">💬 WhatsApp</a>
+      <a class="btn btn-mail" href="mailto:douglas.menegasso@gmail.com?subject=AutoMail%20-%20Privacidade">✉️ E-mail</a>
+    </div>
+    <p style="margin-top:10px">WhatsApp: +55 41 99642-7444 ·
+    E-mail: <a href="mailto:douglas.menegasso@gmail.com">douglas.menegasso@gmail.com</a></p></section>
 </main>
-<footer>© 2026 AutoMail — uso privado.</footer>
+<footer>© 2026 AutoMail — automação de e-mail com IA e WhatsApp.</footer>
 </body>
 </html>

@@ -34,6 +34,12 @@ LABEL = "AutoMail"
 SUBPASTAS = ["Spam", "Atencao", "Seguranca", "Financeiro", "Bancos",
              "Pessoal", "Trabalho", "Outros", "Respostas", "Contas", "Vagas"]
 
+_EMOJI_PASTA = {
+    "Spam": "🗑️", "Atencao": "🙋", "Seguranca": "🔒", "Financeiro": "💰",
+    "Bancos": "🏦", "Pessoal": "👤", "Contas": "🧾", "Fornecedores": "📦",
+    "Trabalho": "🛠️", "Outros": "📁", "Respostas": "✉️", "Vagas": "💼",
+}
+
 PENDING_FILE = "/tmp/automail_pending_reply.json"
 PENDING_GH_PATH = "pending_state.json"
 PENDING_TTL_SEGUNDOS = 600
@@ -79,17 +85,14 @@ def _modify(service, mid, add=None, remove=None):
 
 
 def _sem_acento(s: str) -> str:
-    """Remove acentos para comparar comandos ('não é spam' vira 'nao e spam')."""
     return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
 
 
 def _norm_cmd(s: str) -> str:
-    """Sem acento + sem pontuação das bordas ('Ajuda!' vira 'ajuda')."""
     return _sem_acento(s or "").strip().strip("!?.;, ").strip()
 
 
 def _fon(s: str) -> str:
-    """Esqueleto fonético: tolera k/c, y/i, w/v, ph/f, vogais e letras dobradas."""
     s = _sem_acento((s or "").lower()).replace("ph", "f")
     s = re.sub(r"[^a-z]", "", s)
     s = s.translate(str.maketrans("kyw", "civ"))
@@ -98,7 +101,6 @@ def _fon(s: str) -> str:
 
 
 def _extrair_endereco(texto: str) -> str:
-    """Retorna só o endereço, ignorando o nome de exibição."""
     texto = (texto or "").strip().lower()
     m = re.search(r"<([^>]+)>", texto)
     if m:
@@ -107,7 +109,6 @@ def _extrair_endereco(texto: str) -> str:
 
 
 def _fmt_data(data_str: str) -> str:
-    """Converte a data do e-mail (fuso de quem enviou) para Brasília (dd/mm hh:mm)."""
     if not data_str:
         return ""
     try:
@@ -126,7 +127,6 @@ def _fmt_data(data_str: str) -> str:
 
 
 def _sync_spam_nativo(service, mid, alvo_eh_spam):
-    """Mantém o SPAM nativo do Gmail coerente com a pasta AutoMail/Spam."""
     full = service.users().messages().get(
         userId="me", id=mid, format="metadata", metadataHeaders=[]).execute()
     atuais = set(full.get("labelIds", []))
@@ -143,16 +143,7 @@ def _sync_spam_nativo(service, mid, alvo_eh_spam):
         _modify(service, mid, add=add or None, remove=remove or None)
 
 
-# ============================================================
-# E-MAIL COM MARCA: cabeçalho, corpo e rodapé colorido
-# ============================================================
-
 def _html_email(texto):
-    """Cartão HTML do e-mail, seguro para Gmail/Outlook/Apple Mail.
-
-    Layout em tabelas + estilos inline; gradientes com cor sólida de reserva
-    (Outlook ignora background-image e usa o bgcolor).
-    """
     corpo = html_escape(texto).replace("\n", "<br>\n")
     return (
         '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
@@ -216,7 +207,6 @@ def _html_email(texto):
 
 
 def _mime_com_assinatura(texto):
-    """Duas versões: texto puro (com URL) e HTML com a marca e link mascarado."""
     plain = (texto.rstrip() + "\n\n-- \n" + ASSINATURA_TXT
              + "\nSaiba mais: " + SITE_URL)
     msg = MIMEMultipart("alternative")
@@ -225,12 +215,7 @@ def _mime_com_assinatura(texto):
     return msg
 
 
-# ============================================================
-# ÁUDIO: baixar mídia da Meta + transcrever na Groq (Whisper)
-# ============================================================
-
 def _baixar_audio_wa(media_id):
-    """Dois passos da Meta: pedir a URL da mídia pelo ID, depois baixar com token."""
     r = requests.get(
         f"https://graph.facebook.com/{META_API}/{media_id}",
         headers={"Authorization": f"Bearer {META_TOKEN}"}, timeout=15)
@@ -247,7 +232,6 @@ def _baixar_audio_wa(media_id):
 
 
 def _transcrever_audio(conteudo, mime):
-    """Transcreve na Groq. Tenta whisper turbo; se indisponível, whisper large-v3."""
     if not GROQ_API_KEY:
         raise ValueError("GROQ_API_KEY ausente no Vercel Env")
     ultimo_erro = ""
@@ -269,10 +253,6 @@ def _transcrever_audio(conteudo, mime):
             continue
     raise ValueError(ultimo_erro or "transcrição falhou")
 
-
-# ============================================================
-# PENDÊNCIA: /tmp (rápido) + GitHub (sobrevive entre instâncias)
-# ============================================================
 
 def _gh_headers():
     return {"Authorization": f"token {GITHUB_PAT}",
@@ -364,7 +344,6 @@ def _pending_clear(wa_id):
 
 
 def _eh_comando_conhecido(tn: str) -> bool:
-    """True se o texto parece um comando (e não o corpo de uma resposta)."""
     if tn in ("ajuda", "help", "?"):
         return True
     for prefixo in ("verificar", "status", "nao e spam", "nao eh spam",
@@ -379,12 +358,7 @@ def _eh_comando_conhecido(tn: str) -> bool:
     return False
 
 
-# ============================================================
-# CONTATOS: nome fonético + partes do nome; escolhe se >1
-# ============================================================
-
 def _coletar_contatos(termo):
-    """Retorna lista [(nome, endereco)] que casam com o termo, tolerando fonética."""
     alvo = _sem_acento((termo or "").lower()).strip()
     if not alvo:
         return []
@@ -439,7 +413,6 @@ def _coletar_contatos(termo):
 
 
 def _pos_para(wa_id, pend):
-    """Depois de definir o destinatário: decide o próximo passo."""
     if pend.get("etapa") == "editar_para":
         pend["etapa"] = "confirmar"
         _pending_set(wa_id, pend)
@@ -461,7 +434,6 @@ def _pos_para(wa_id, pend):
 
 
 def _avancar_para(wa_id, pend, entrada):
-    """Resolve o destinatário: 0 pede e-mail, 1 segue, >1 mostra lista de escolha."""
     pend["para_nome"] = entrada
     matches = _coletar_contatos(entrada)
     if not matches:
@@ -481,12 +453,7 @@ def _avancar_para(wa_id, pend, entrada):
             f"Toque no certo:"), None, rows
 
 
-# ============================================================
-# RESPONDER / ESCREVER NOVO
-# ============================================================
-
 def _cmd_responder_inicio(msg_id, wa_id):
-    """Guarda o e-mail alvo e pede o texto da resposta."""
     s = _gmail()
     full = s.users().messages().get(
         userId="me", id=msg_id, format="metadata",
@@ -510,7 +477,6 @@ def _cmd_responder_inicio(msg_id, wa_id):
 
 
 def _cmd_escrever_inicio(wa_id, para_nome="", assunto="", mensagem=""):
-    """Inicia e-mail novo. Campos que vierem na frase já entram preenchidos."""
     pend = {"modo": "compose", "etapa": "para",
             "para": "", "assunto": assunto, "texto": mensagem,
             "para_nome": para_nome}
@@ -528,9 +494,6 @@ def _cmd_escrever_inicio(wa_id, para_nome="", assunto="", mensagem=""):
 
 
 def _parse_compose_nl(tn):
-    """Frase natural com 1, 2 ou 3 campos:
-    'escrever novo para X' / '... com o assunto Y' / '... mensagem Z'.
-    """
     m = re.match(
         r"^(?:escrever|mandar|enviar)?\s*(?:um\s+)?(?:novo\s+)?(?:e-?mail\s+)?"
         r"para\s+(?P<para>.+?)"
@@ -545,7 +508,6 @@ def _parse_compose_nl(tn):
 
 
 def _msg_confirmar(pend):
-    """Tela de confirmação com botões Enviar / Editar / Cancelar."""
     if pend.get("modo") == "reply":
         corpo = (
             f"✉️ *Conferir resposta*\n"
@@ -571,7 +533,6 @@ def _msg_confirmar(pend):
 
 
 def _enviar_resposta(msg_id, texto):
-    """Envia a resposta na mesma conversa (thread), com a marca."""
     s = _gmail()
     full = s.users().messages().get(
         userId="me", id=msg_id, format="metadata",
@@ -599,7 +560,6 @@ def _enviar_resposta(msg_id, texto):
 
 
 def _enviar_novo(para, assunto, texto):
-    """Envia um e-mail novo (sem thread), com a marca."""
     s = _gmail()
     perfil = s.users().getProfile(userId="me").execute()
     mime = _mime_com_assinatura(texto)
@@ -612,7 +572,6 @@ def _enviar_novo(para, assunto, texto):
 
 
 def _processar_entrada(wa_id, texto, voz):
-    """Máquina de estados da pendência (reply/compose). Retorna True se consumiu."""
     pend = _pending_get(wa_id)
     if not pend:
         return False
@@ -623,11 +582,10 @@ def _processar_entrada(wa_id, texto, voz):
         return True
     if _eh_comando_conhecido(tn):
         _pending_clear(wa_id)
-        return False  # segue para o interpretador de comandos
+        return False
 
     etapa = pend.get("etapa", "")
 
-    # ---- resposta: texto digitado envia na hora; voz confirma ----
     if etapa in ("reply_texto", "reply_editar", "confirmar_reply"):
         pend["texto"] = texto.strip()
         if voz or etapa in ("reply_editar", "confirmar_reply"):
@@ -648,7 +606,6 @@ def _processar_entrada(wa_id, texto, voz):
             send_wa(wa_id, f"⚠️ Falha ao enviar resposta: {str(e)[:80]}")
         return True
 
-    # ---- compose: campo a campo ----
     if etapa in ("para", "editar_para"):
         corpo, botoes, lista = _avancar_para(wa_id, pend, texto)
         send_wa(wa_id, corpo, buttons=botoes, list_items=lista)
@@ -681,7 +638,6 @@ def _processar_entrada(wa_id, texto, voz):
 
 
 def send_wa(to, text, buttons=None, list_items=None, header="", footer=""):
-    """Envia mensagem com botões OU lista interativa (janela com seleção)."""
     print(f"📤 Tentando enviar para {to}: {text[:30]}...")
 
     payload = {"messaging_product": "whatsapp", "to": to}
@@ -732,12 +688,7 @@ def send_wa(to, text, buttons=None, list_items=None, header="", footer=""):
     return r.ok
 
 
-# ============================================================
-# FUNÇÕES AUXILIARES DINÂMICAS
-# ============================================================
-
 def _descobrir_pastas(service):
-    """Lê as etiquetas do Gmail e retorna só as sub-pastas de AutoMail."""
     resp = service.users().labels().list(userId="me").execute()
     pastas_encontradas = []
     for lb in resp.get("labels", []):
@@ -749,16 +700,11 @@ def _descobrir_pastas(service):
 
 
 def _query_limpeza(data_str):
-    """Query canônica de exclusão: TODOS da entrada antes da data (classificados ou não)."""
     from datetime import datetime
     dt_limit = datetime.strptime(data_str.strip(), "%d/%m/%Y")
     query_date = dt_limit.strftime("%Y/%m/%d")
     return f"in:inbox before:{query_date}"
 
-
-# ============================================================
-# COMANDOS PRINCIPAIS
-# ============================================================
 
 def _cmd_ajuda():
     texto = "🤖 *AUTOMAIL*\nComo posso ajudar?"
@@ -781,7 +727,6 @@ def _cmd_menu_acoes():
 
 
 def _cmd_menu_comandos():
-    """Lista de comandos no formato JANELA COM SELEÇÃO (list message)."""
     texto = "📋 Escolha um comando na lista:"
     list_rows = [
         {"id": "cmd_verificar", "title": "🔄 Verificar", "description": "Analisa a caixa agora"},
@@ -836,7 +781,6 @@ def _cmd_status():
 
 
 def _cmd_pesquisar(termo):
-    """Busca e-mails por termo e oferece lista rolável para responder."""
     if not termo:
         return "✍️ Digite: pesquisar <termo>\nEx: pesquisar orçamento", None, None
     s = _gmail()
@@ -866,7 +810,6 @@ def _cmd_pesquisar(termo):
 
 
 def _cmd_nao_spam(termo):
-    """Busca no SPAM inteiro (nativo do Gmail + AutoMail/Spam) e devolve à entrada."""
     s = _gmail()
     q = "in:spam"
     if termo:
@@ -883,7 +826,6 @@ def _cmd_nao_spam(termo):
 
 
 def _cmd_mover(termo, pasta):
-    """Busca na caixa inteira (exceto lixeira, enviados e spam) e move para a pasta."""
     s = _gmail()
     base = "-in:trash -in:sent -in:chat -in:spam"
     q = f"{termo} {base}" if termo else base
@@ -903,7 +845,6 @@ def _cmd_mover(termo, pasta):
 
 
 def _cmd_arquivar(termo):
-    """Busca na caixa inteira (exceto lixeira, enviados e spam) e tira da entrada."""
     s = _gmail()
     base = "-in:trash -in:sent -in:chat -in:spam"
     q = f"{termo} {base}" if termo else base
@@ -914,31 +855,70 @@ def _cmd_arquivar(termo):
     return "✅ Arquivado.", None, None
 
 
-def _cmd_ultimos(n):
+def _cmd_ultimos(n, wa_id):
+    """Envia N alertas completos (um por e-mail), cada um com os 3 botões.
+
+    Cada alerta tem: emoji da pasta + nome da pasta, De, Assunto, Data,
+    e os botões Marcar Seguro / Bloquear Remetente / Responder.
+    Assim o usuário interage direto na lista, sem precisar buscar de novo.
+    """
     s = _gmail()
+
+    # Carrega o mapa de IDs de etiquetas para nomes
+    labels_resp = s.users().labels().list(userId="me").execute()
+    id2name = {lb["id"]: lb["name"] for lb in labels_resp.get("labels", [])}
+
+    # Busca os N mais recentes da caixa pai AutoMail
     pai = _label_id(s, LABEL)
     if not pai:
         return "🤷 Nenhuma pasta AutoMail encontrada ainda.", None, None
+
     resp = s.users().messages().list(userId="me", labelIds=[pai],
                                      maxResults=int(n)).execute()
-    linhas = []
-    for m in resp.get("messages", []):
+    items = resp.get("messages", [])
+    if not items:
+        return "🤷 Nenhum e-mail recente.", None, None
+
+    # Envia cada e-mail como um alerta separado, com botões
+    for m in items:
         full = s.users().messages().get(
             userId="me", id=m["id"], format="metadata",
-            metadataHeaders=["From", "Subject"]).execute()
+            metadataHeaders=["From", "Subject", "Date"]).execute()
         hdr = {h["name"]: h["value"]
                for h in full.get("payload", {}).get("headers", [])}
-        linhas.append(f"• {hdr.get('From', '?')[:30]} — {hdr.get('Subject', '?')[:40]}")
-    texto = f"📥 *Últimos {n}*\n━━━━━━━━━━━━━━━━━━\n" + "\n".join(linhas)
-    return texto, None, None
+        de = hdr.get("From", "?")
+        assunto = hdr.get("Subject", "?")
+        if len(assunto) > 80:
+            assunto = assunto[:77] + "..."
+        data = _fmt_data(hdr.get("Date", ""))
 
+        # Identifica a subpasta pelas etiquetas atuais
+        pasta_nome = "AutoMail"
+        for lid in full.get("labelIds", []):
+            nome = id2name.get(lid, "")
+            if nome.lower().startswith("automail/") and "/" in nome:
+                pasta_nome = nome.split("/", 1)[1]
+                break
+        emoji = _EMOJI_PASTA.get(pasta_nome, "📁")
 
-# ============================================================
-# LIMPEZA POR DATA (Lixeira OU Permanente — ambos funcionam)
-# ============================================================
+        texto = (
+            f"{emoji} *{pasta_nome.upper()}*\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"*De:* {de}\n"
+            f"*Assunto:* {assunto}\n"
+            f"*Data:* {data}"
+        )
+        buttons = [
+            {"id": f"seguro::{de}", "title": "✅ Marcar Seguro"},
+            {"id": f"spam_remetente::{de}", "title": "🚫 Bloquear Remetente"},
+            {"id": f"responder::{m['id']}", "title": "✉️ Responder"},
+        ]
+        send_wa(wa_id, texto, buttons=buttons)
+
+    return None, None, None
+
 
 def _cmd_limpar(data_str):
-    """Pergunta o tipo de exclusão (lixeira ou permanente) antes de executar."""
     try:
         from datetime import datetime
         datetime.strptime(data_str.strip(), "%d/%m/%Y")
@@ -969,7 +949,6 @@ def _cmd_limpar(data_str):
 
 
 def _executar_limpar(data_str, modo):
-    """Agenda a exclusão no GitHub Actions e avisa na hora; o Actions notifica ao concluir."""
     s = _gmail()
     q = _query_limpeza(data_str)
 
@@ -1006,9 +985,6 @@ def _executar_limpar(data_str, modo):
         ), None, None
     return f"⚠️ Falha ao agendar ({r.status_code})", None, None
 
-# ============================================================
-# LIXEIRA (só os mais recentes + recuperar; definitivo é no Gmail)
-# ============================================================
 
 def _cmd_lixeira(termo=""):
     s = _gmail()
@@ -1062,16 +1038,11 @@ def _cmd_lixeira_item(msg_id):
     return texto, buttons, None
 
 
-# ============================================================
-# INTERPRETADOR DE CLIQUES EM BOTÕES / LISTAS
-# ============================================================
-
 def handle_button_click(button_id: str, wa_id: str):
     parts = button_id.split("::")
     tipo = parts[0]
     valor = "::".join(parts[1:]) if len(parts) > 1 else ""
 
-    # Menus principais
     if tipo == "menu_acoes":
         return _cmd_menu_acoes()
     if tipo == "menu_lixeira":
@@ -1081,20 +1052,18 @@ def handle_button_click(button_id: str, wa_id: str):
     if tipo == "cancelar":
         return "ℹ️ Ação cancelada.", None, None
 
-    # Comandos diretos
     if tipo == "cmd_verificar":
         return _cmd_verificar()
     if tipo == "cmd_status":
         return _cmd_status()
     if tipo.startswith("cmd_ultimos"):
         n = valor or "5"
-        return _cmd_ultimos(n)
+        return _cmd_ultimos(n, wa_id)
     if tipo == "cmd_lixeira":
         return _cmd_lixeira()
     if tipo == "cmd_escrever":
         return _cmd_escrever_inicio(wa_id)
 
-    # Comandos que precisam de argumento: orientam como digitar
     if tipo == "cmd_naospam":
         return "✍️ Digite: nao e spam <termo>\nEx: nao e spam nubank", None, None
     if tipo == "cmd_mover_help":
@@ -1106,13 +1075,11 @@ def handle_button_click(button_id: str, wa_id: str):
     if tipo == "cmd_pesquisar_help":
         return "✍️ Digite: pesquisar <termo>\nEx: pesquisar orçamento", None, None
 
-    # Limpeza por data (escolha do destino)
     if tipo == "limpar_trash":
         return _executar_limpar(valor, "trash")
     if tipo == "limpar_perm":
         return _executar_limpar(valor, "perm")
 
-    # Lixeira (só recuperar; exclusão definitiva é no Gmail)
     if tipo.startswith("lixeira_item"):
         return _cmd_lixeira_item(valor)
     if tipo.startswith("lixeira_recuperar"):
@@ -1124,15 +1091,12 @@ def handle_button_click(button_id: str, wa_id: str):
         except Exception as e:
             return f"❌ Erro: {str(e)[:50]}", None, None
 
-    # Pesquisa -> cai direto no fluxo de resposta
     if tipo == "pesq_resp":
         return _cmd_responder_inicio(valor, wa_id)
 
-    # Responder a um e-mail (botão dos alertas)
     if tipo == "responder":
         return _cmd_responder_inicio(valor, wa_id)
 
-    # Escolha de contato (quando há mais de um com o mesmo nome)
     if tipo == "contato_ok":
         pend = _pending_get(wa_id)
         if not pend:
@@ -1140,7 +1104,6 @@ def handle_button_click(button_id: str, wa_id: str):
         pend["para"] = valor
         return _pos_para(wa_id, pend)
 
-    # ---- Confirmação de envio (resposta por voz / e-mail novo) ----
     if tipo == "conf_enviar":
         pend = _pending_get(wa_id)
         if not pend:
@@ -1195,7 +1158,6 @@ def handle_button_click(button_id: str, wa_id: str):
         _pending_set(wa_id, pend)
         return f"✏️ {pergunta}", None, None
 
-    # Regras de remetentes (persistidas no GitHub via rules_store)
     if tipo == "seguro":
         sender = valor
         rules = load_rules()
@@ -1224,7 +1186,6 @@ def handle_button_click(button_id: str, wa_id: str):
             save_rules(rules)
         return f"🚫 {sender} BLOQUEADO permanentemente.", None, None
 
-    # Mover para pasta (LISTA dinâmica)
     if tipo == "mover_pasta":
         msg_id = valor
         s = _gmail()
@@ -1264,10 +1225,6 @@ def handle_button_click(button_id: str, wa_id: str):
 
     return None
 
-
-# ============================================================
-# HANDLER HTTP
-# ============================================================
 
 class handler(BaseHTTPRequestHandler):
     def _resp(self, code, body=""):
@@ -1315,7 +1272,6 @@ class handler(BaseHTTPRequestHandler):
         wa_id = msg.get("from")
         msg_type = msg.get("type", "text")
 
-        # Caso 1: Clique em botão ou item de lista
         if msg_type == "interactive":
             interactive = msg.get("interactive", {})
             button_reply = interactive.get("button_reply", {})
@@ -1336,7 +1292,6 @@ class handler(BaseHTTPRequestHandler):
             self._resp(200, "ok")
             return
 
-        # Caso 2: Texto ou ÁUDIO (áudio vira texto e segue o mesmo caminho)
         voz = False
         if msg_type == "audio":
             media_id = (msg.get("audio") or {}).get("id", "")
@@ -1372,7 +1327,6 @@ class handler(BaseHTTPRequestHandler):
             self._resp(200, "ok")
             return
 
-        # Caso 2a: máquina de estados da pendência (reply / compose)
         if _processar_entrada(wa_id, texto, voz):
             self._resp(200, "ok")
             return
@@ -1400,7 +1354,7 @@ class handler(BaseHTTPRequestHandler):
             reply_result = _cmd_arquivar(stripped[len("arquivar"):].strip())
         elif re.match(r"^ultimos (\d+)$", tn):
             m = re.match(r"ultimos (\d+)", tn)
-            reply_result = _cmd_ultimos(m.group(1))
+            reply_result = _cmd_ultimos(m.group(1), wa_id)
         elif tn.startswith(("pesquisar", "buscar")):
             prefix_len = len("pesquisar") if tn.startswith("pesquisar") else len("buscar")
             termo = stripped[prefix_len:].strip()

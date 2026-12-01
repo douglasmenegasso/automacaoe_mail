@@ -730,6 +730,17 @@ def _dias_label(dias):
     return ", ".join(nomes[i] for i in d if i in nomes) or "—"
 
 
+def _cfg_rows():
+    return [
+        {"id": "cfg_menu_dias", "title": "📅 Dias", "description": "Seg–Sex, Seg–Sáb, todos"},
+        {"id": "cfg_menu_ini", "title": "⏰ Hora início", "description": "Quando começa a verificar"},
+        {"id": "cfg_menu_fim", "title": "⏰ Hora fim", "description": "Quando para de verificar"},
+        {"id": "cfg_menu_int", "title": "⏱️ Intervalo", "description": "De quanto em quanto tempo"},
+        {"id": "cfg_status", "title": "ℹ️ Status", "description": "Configuração vigente"},
+        {"id": "cfg_sair", "title": "✅ Concluído", "description": "Sair das configurações"},
+    ]
+
+
 def _cmd_menu_config():
     cfg = load_schedule()
     texto = (
@@ -741,14 +752,22 @@ def _cmd_menu_config():
         f"🤖 Manual: sempre disponível\n\n"
         f"Escolha o que ajustar:"
     )
-    rows = [
-        {"id": "cfg_menu_dias", "title": "📅 Dias", "description": "Seg–Sex, Seg–Sáb, todos"},
-        {"id": "cfg_menu_ini", "title": "⏰ Hora início", "description": "Quando começa a verificar"},
-        {"id": "cfg_menu_fim", "title": "⏰ Hora fim", "description": "Quando para de verificar"},
-        {"id": "cfg_menu_int", "title": "⏱️ Intervalo", "description": "De quanto em quanto tempo"},
-        {"id": "cfg_status", "title": "ℹ️ Status", "description": "Configuração vigente"},
-    ]
-    return texto, None, rows
+    return texto, None, _cfg_rows()
+
+
+def _menu_config_continuar(confirmacao):
+    """Confirma o ajuste e REABRE o menu para emendar outro ajuste ou sair."""
+    cfg = load_schedule()
+    texto = (
+        f"{confirmacao}\n\n"
+        f"⚙️ *CONFIGURAÇÕES*\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📅 Dias: {_dias_label(cfg.get('dias', []))}\n"
+        f"⏰ Horário: {cfg.get('hora_inicio')} às {cfg.get('hora_fim')}\n"
+        f"⏱️ Intervalo: {cfg.get('intervalo_min')} min\n\n"
+        f"Escolha outro ajuste ou conclua:"
+    )
+    return texto, None, _cfg_rows()
 
 
 def _cmd_menu_acoes():
@@ -1060,7 +1079,10 @@ def handle_button_click(button_id: str, wa_id: str):
     if tipo == "cancelar":
         return "ℹ️ Ação cancelada.", None, None
 
-    # ---- Configurações: sub-listas e gravação ----
+    # ---- Configurações: sub-listas, gravação e menu reaberto ----
+    if tipo == "cfg_sair":
+        return ("👍 Configurações salvas. Para mudar de novo: ajuda → Configurações.",
+                None, None)
     if tipo == "cfg_menu_dias":
         rows = [
             {"id": "cfg_dias::1,2,3,4,5", "title": "Seg a Sex", "description": "Dias úteis"},
@@ -1087,39 +1109,41 @@ def handle_button_click(button_id: str, wa_id: str):
         try:
             dias = sorted({int(x) for x in valor.split(",") if x.strip()})
         except Exception:
-            return "⚠️ Valor inválido.", None, None
+            return _menu_config_continuar("⚠️ Valor inválido.")
         if not dias or any(d < 1 or d > 7 for d in dias):
-            return "⚠️ Dias inválidos.", None, None
+            return _menu_config_continuar("⚠️ Dias inválidos.")
         cfg = load_schedule()
         cfg["dias"] = dias
         cfg["ultimo_disparo"] = ""
         save_schedule(cfg)
-        return f"✅ Dias: {_dias_label(dias)}.", None, None
+        return _menu_config_continuar(f"✅ Dias: {_dias_label(dias)}.")
     if tipo in ("cfg_ini", "cfg_fim"):
         if not re.match(r"^\d{2}:\d{2}$", valor):
-            return "⚠️ Hora inválida.", None, None
+            return _menu_config_continuar("⚠️ Hora inválida.")
         cfg = load_schedule()
         if tipo == "cfg_ini":
             cfg["hora_inicio"] = valor
         else:
             cfg["hora_fim"] = valor
         if cfg["hora_inicio"] >= cfg["hora_fim"]:
-            return "⚠️ O início precisa ser antes do fim. Ajuste o outro primeiro.", None, None
+            return _menu_config_continuar(
+                "⚠️ O início precisa ser antes do fim. Ajuste o outro campo.")
         cfg["ultimo_disparo"] = ""
         save_schedule(cfg)
-        return f"✅ Horário: {cfg['hora_inicio']} às {cfg['hora_fim']}.", None, None
+        return _menu_config_continuar(
+            f"✅ Horário: {cfg['hora_inicio']} às {cfg['hora_fim']}.")
     if tipo == "cfg_int":
         try:
             m = int(valor)
         except Exception:
-            return "⚠️ Valor inválido.", None, None
+            return _menu_config_continuar("⚠️ Valor inválido.")
         if m < 15:
-            return "⚠️ Mínimo de 15 min (limite da Vercel).", None, None
+            return _menu_config_continuar("⚠️ Mínimo de 15 min (limite da Vercel).")
         cfg = load_schedule()
         cfg["intervalo_min"] = m
         cfg["ultimo_disparo"] = ""
         save_schedule(cfg)
-        return f"✅ Intervalo: {m} min.", None, None
+        return _menu_config_continuar(f"✅ Intervalo: {m} min.")
     if tipo == "cfg_status":
         cfg = load_schedule()
         return (
@@ -1274,191 +1298,4 @@ def handle_button_click(button_id: str, wa_id: str):
             "Outros": "📁", "Respostas": "✉️", "Contas": "🧾", "Vagas": "💼",
         }
         list_rows = []
-        for nome_pasta, _ in pastas:
-            if nome_pasta.lower() == "spam":
-                continue
-            emoji = emoji_map.get(nome_pasta, "📁")
-            list_rows.append({
-                "id": f"exec_move::{msg_id}::{nome_pasta}",
-                "title": f"{emoji} {nome_pasta}",
-                "description": f"Mover para {nome_pasta}",
-            })
-        return "📁 Para qual pasta?", None, list_rows
-
-    if tipo == "exec_move":
-        subparts = valor.split("::")
-        msg_id = subparts[0]
-        pasta = subparts[1] if len(subparts) > 1 else "Atencao"
-        s = _gmail()
-        pai = _label_id(s, LABEL)
-        alvo = _label_id(s, f"{LABEL}/{pasta}", create=True)
-        remove = []
-        for nome in SUBPASTAS:
-            lid = _label_id(s, f"{LABEL}/{nome}")
-            if lid and lid != alvo:
-                remove.append(lid)
-        _modify(s, msg_id, add=[alvo], remove=remove)
-        _sync_spam_nativo(s, msg_id, pasta.lower() == "spam")
-        return f"✅ Movido para {LABEL}/{pasta}.", None, None
-
-    return None
-
-
-class handler(BaseHTTPRequestHandler):
-    def _resp(self, code, body=""):
-        self.send_response(code)
-        self.send_header("Content-Type", "text/plain")
-        self.end_headers()
-        self.wfile.write(body.encode() if isinstance(body, str) else body)
-
-    def do_GET(self):
-        qs = parse_qs(urlparse(self.path).query)
-        mode = qs.get("hub.mode", [""])[0]
-        token = qs.get("hub.verify_token", [""])[0]
-        challenge = qs.get("hub.challenge", [""])[0]
-        if mode == "subscribe" and token == VERIFY_TOKEN:
-            self._resp(200, challenge)
-        else:
-            self._resp(403, "forbidden")
-
-    def do_POST(self):
-        print("🔔 POST recebido!")
-        try:
-            length = int(self.headers.get("Content-Length", 0))
-            body = self.rfile.read(length)
-            data = json.loads(body)
-            print("📦 Dados recebidos:", json.dumps(data))
-        except Exception as e:
-            print("❌ Erro ao ler body:", e)
-            self._resp(200, "ok")
-            return
-
-        try:
-            entry = data["entry"][0]["changes"][0]["value"]
-            print("📝 Entry:", json.dumps(entry))
-        except Exception as e:
-            print("❌ Erro ao extrair entry:", e)
-            self._resp(200, "ok")
-            return
-
-        if "messages" not in entry:
-            print("⚠️ Sem 'messages' no entry")
-            self._resp(200, "ok")
-            return
-
-        msg = entry["messages"][0]
-        wa_id = msg.get("from")
-        msg_type = msg.get("type", "text")
-
-        if msg_type == "interactive":
-            interactive = msg.get("interactive", {})
-            button_reply = interactive.get("button_reply", {})
-            list_reply = interactive.get("list_reply", {})
-            clicked_id = button_reply.get("id") or list_reply.get("id") or ""
-            print(f"👆 Clique: {clicked_id}")
-            result = handle_button_click(clicked_id, wa_id)
-            if result:
-                reply_text, reply_buttons, reply_list = result
-                if reply_text:
-                    success = send_wa(wa_id, reply_text,
-                                      buttons=reply_buttons,
-                                      list_items=reply_list)
-                    print(f"✅ Envio realizado? {success}")
-            self._resp(200, "ok")
-            return
-
-        voz = False
-        if msg_type == "audio":
-            media_id = (msg.get("audio") or {}).get("id", "")
-            if not media_id:
-                self._resp(200, "ok")
-                return
-            try:
-                conteudo, mime = _baixar_audio_wa(media_id)
-                texto = _transcrever_audio(conteudo, mime)
-            except Exception as e:
-                send_wa(wa_id,
-                        f"⚠️ Não consegui entender o áudio: {str(e)[:120]}\n"
-                        f"Tente de novo ou digite o comando.")
-                self._resp(200, "ok")
-                return
-            if not texto:
-                send_wa(wa_id, "🎙️ Não entendi nada no áudio. Tente de novo.")
-                self._resp(200, "ok")
-                return
-            send_wa(wa_id, f"🎙️ Ouvi: \"{texto}\"")
-            voz = True
-        elif msg_type == "text":
-            texto = (msg.get("text") or {}).get("body", "").strip()
-        else:
-            print(f"⚠️ Tipo de mensagem não suportado: {msg_type}")
-            self._resp(200, "ok")
-            return
-
-        print(f"👤 wa_id: {wa_id} | 💬 text: '{texto}' | voz: {voz}")
-
-        if not texto:
-            print("⚠️ Texto vazio, ignorando")
-            self._resp(200, "ok")
-            return
-
-        if _processar_entrada(wa_id, texto, voz):
-            self._resp(200, "ok")
-            return
-
-        stripped = texto.strip()
-        t = stripped.lower()
-        tn = _norm_cmd(t)
-        reply_result = None
-
-        if tn in ("ajuda", "help", "?"):
-            reply_result = _cmd_ajuda()
-        elif tn.startswith("verificar"):
-            reply_result = _cmd_verificar()
-        elif tn.startswith("status"):
-            reply_result = _cmd_status()
-        elif tn.startswith(("nao e spam", "nao eh spam")):
-            prefix_len = len("nao e spam") if tn.startswith("nao e spam") else len("nao eh spam")
-            termo = stripped[prefix_len:].strip()
-            reply_result = _cmd_nao_spam(termo)
-        elif re.match(r"^mover (.+?) para ([\w\- ]+)$", t):
-            m = re.match(r"mover (.+?) para ([\w\- ]+)", t)
-            pasta = _sem_acento(m.group(2).strip()).title().replace(" ", "")
-            reply_result = _cmd_mover(m.group(1).strip(), pasta)
-        elif tn.startswith("arquivar"):
-            reply_result = _cmd_arquivar(stripped[len("arquivar"):].strip())
-        elif re.match(r"^ultimos (\d+)$", tn):
-            m = re.match(r"ultimos (\d+)", tn)
-            reply_result = _cmd_ultimos(m.group(1), wa_id)
-        elif tn.startswith(("pesquisar", "buscar")):
-            prefix_len = len("pesquisar") if tn.startswith("pesquisar") else len("buscar")
-            termo = stripped[prefix_len:].strip()
-            reply_result = _cmd_pesquisar(termo)
-        elif _parse_compose_nl(tn):
-            nome, assunto, mensagem = _parse_compose_nl(tn)
-            reply_result = _cmd_escrever_inicio(wa_id, nome, assunto, mensagem)
-        elif tn.startswith("escrever"):
-            reply_result = _cmd_escrever_inicio(wa_id)
-        elif tn.startswith(("configuracoes", "config")):
-            reply_result = _cmd_menu_config()
-        elif tn.startswith("limpar"):
-            data_arg = stripped[len("limpar"):].strip()
-            reply_result = _cmd_limpar(data_arg)
-        elif tn == "lixeira":
-            reply_result = _cmd_lixeira()
-        elif tn.startswith("lixeira ") and len(tn) > 8:
-            termo = stripped[len("lixeira"):].strip()
-            reply_result = _cmd_lixeira(termo)
-        else:
-            reply_result = _cmd_ajuda()
-
-        if reply_result:
-            reply_text, reply_buttons, reply_list = reply_result
-            print(f"🤖 Reply gerado: {(reply_text or '')[:50]}...")
-            if reply_text:
-                success = send_wa(wa_id, reply_text,
-                                  buttons=reply_buttons,
-                                  list_items=reply_list)
-                print(f"✅ Envio realizado? {success}")
-
-        self._resp(200, "ok")
+        for

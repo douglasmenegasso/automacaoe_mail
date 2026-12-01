@@ -1,13 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
-    "api/webhook.py": {
-      "maxDuration": 30
-    }
+    "api/webhook.py": { "maxDuration": 30 }
   },
   "schedules": {
     "automail": {
-      "schedule": "*/30 8-18 * * *",
+      "schedule": "*/15 * * * *",
       "timezone": "America/Sao_Paulo",
       "path": "/api/cron",
       "requestMethod": "GET"

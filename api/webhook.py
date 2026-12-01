@@ -16,6 +16,7 @@ from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 
 from rules_store import load_rules, save_rules
+from schedule_store import load_schedule, save_schedule
 
 META_TOKEN = os.environ.get("META_WA_ACCESS_TOKEN", "")
 META_PHONE_ID = os.environ.get("META_WA_PHONE_NUMBER_ID", "")
@@ -350,7 +351,7 @@ def _eh_comando_conhecido(tn: str) -> bool:
                     "arquivar", "ultimos", "limpar", "lixeira",
                     "pesquisar", "buscar", "escrever", "enviar",
                     "novo email", "novo e-mail", "email para", "e-mail para",
-                    "mandar"):
+                    "mandar", "configuracoes", "config"):
         if tn.startswith(prefixo):
             return True
     if tn.startswith("mover ") and " para " in tn:
@@ -708,12 +709,46 @@ def _query_limpeza(data_str):
 
 def _cmd_ajuda():
     texto = "🤖 *AUTOMAIL*\nComo posso ajudar?"
-    buttons = [
-        {"id": "menu_acoes", "title": "⚡ Ações rápidas"},
-        {"id": "menu_lixeira", "title": "🗑️ Lixeira"},
-        {"id": "menu_comandos", "title": "📋 Todos comandos"},
+    list_rows = [
+        {"id": "menu_acoes", "title": "⚡ Ações rápidas", "description": "Verificar, status, últimos"},
+        {"id": "menu_lixeira", "title": "🗑️ Lixeira", "description": "Ver / recuperar recentes"},
+        {"id": "menu_comandos", "title": "📋 Todos comandos", "description": "Lista completa"},
+        {"id": "menu_config", "title": "⚙️ Configurações", "description": "Dias, horário e intervalo"},
     ]
-    return texto, buttons, None
+    return texto, None, list_rows
+
+
+def _dias_label(dias):
+    d = sorted(set(dias or []))
+    if d == [1, 2, 3, 4, 5]:
+        return "Seg a Sex"
+    if d == [1, 2, 3, 4, 5, 6]:
+        return "Seg a Sáb"
+    if d == [1, 2, 3, 4, 5, 6, 7]:
+        return "Todos os dias"
+    nomes = {1: "Seg", 2: "Ter", 3: "Qua", 4: "Qui", 5: "Sex", 6: "Sáb", 7: "Dom"}
+    return ", ".join(nomes[i] for i in d if i in nomes) or "—"
+
+
+def _cmd_menu_config():
+    cfg = load_schedule()
+    texto = (
+        f"⚙️ *CONFIGURAÇÕES*\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📅 Dias: {_dias_label(cfg.get('dias', []))}\n"
+        f"⏰ Horário: {cfg.get('hora_inicio')} às {cfg.get('hora_fim')}\n"
+        f"⏱️ Intervalo: {cfg.get('intervalo_min')} min\n"
+        f"🤖 Manual: sempre disponível\n\n"
+        f"Escolha o que ajustar:"
+    )
+    rows = [
+        {"id": "cfg_menu_dias", "title": "📅 Dias", "description": "Seg–Sex, Seg–Sáb, todos"},
+        {"id": "cfg_menu_ini", "title": "⏰ Hora início", "description": "Quando começa a verificar"},
+        {"id": "cfg_menu_fim", "title": "⏰ Hora fim", "description": "Quando para de verificar"},
+        {"id": "cfg_menu_int", "title": "⏱️ Intervalo", "description": "De quanto em quanto tempo"},
+        {"id": "cfg_status", "title": "ℹ️ Status", "description": "Configuração vigente"},
+    ]
+    return texto, None, rows
 
 
 def _cmd_menu_acoes():
@@ -856,30 +891,17 @@ def _cmd_arquivar(termo):
 
 
 def _cmd_ultimos(n, wa_id):
-    """Envia N alertas completos (um por e-mail), cada um com os 3 botões.
-
-    Cada alerta tem: emoji da pasta + nome da pasta, De, Assunto, Data,
-    e os botões Marcar Seguro / Bloquear Remetente / Responder.
-    Assim o usuário interage direto na lista, sem precisar buscar de novo.
-    """
     s = _gmail()
-
-    # Carrega o mapa de IDs de etiquetas para nomes
     labels_resp = s.users().labels().list(userId="me").execute()
     id2name = {lb["id"]: lb["name"] for lb in labels_resp.get("labels", [])}
-
-    # Busca os N mais recentes da caixa pai AutoMail
     pai = _label_id(s, LABEL)
     if not pai:
         return "🤷 Nenhuma pasta AutoMail encontrada ainda.", None, None
-
     resp = s.users().messages().list(userId="me", labelIds=[pai],
                                      maxResults=int(n)).execute()
     items = resp.get("messages", [])
     if not items:
         return "🤷 Nenhum e-mail recente.", None, None
-
-    # Envia cada e-mail como um alerta separado, com botões
     for m in items:
         full = s.users().messages().get(
             userId="me", id=m["id"], format="metadata",
@@ -891,8 +913,6 @@ def _cmd_ultimos(n, wa_id):
         if len(assunto) > 80:
             assunto = assunto[:77] + "..."
         data = _fmt_data(hdr.get("Date", ""))
-
-        # Identifica a subpasta pelas etiquetas atuais
         pasta_nome = "AutoMail"
         for lid in full.get("labelIds", []):
             nome = id2name.get(lid, "")
@@ -900,7 +920,6 @@ def _cmd_ultimos(n, wa_id):
                 pasta_nome = nome.split("/", 1)[1]
                 break
         emoji = _EMOJI_PASTA.get(pasta_nome, "📁")
-
         texto = (
             f"{emoji} *{pasta_nome.upper()}*\n"
             f"━━━━━━━━━━━━━━━━━━\n"
@@ -914,7 +933,6 @@ def _cmd_ultimos(n, wa_id):
             {"id": f"responder::{m['id']}", "title": "✉️ Responder"},
         ]
         send_wa(wa_id, texto, buttons=buttons)
-
     return None, None, None
 
 
@@ -924,16 +942,12 @@ def _cmd_limpar(data_str):
         datetime.strptime(data_str.strip(), "%d/%m/%Y")
     except ValueError:
         return "❌ Data inválida. Use dd/mm/aaaa. Ex: limpar 01/01/2024", None, None
-
     s = _gmail()
     q = _query_limpeza(data_str)
-
     resp = s.users().messages().list(userId="me", q=q, maxResults=500).execute()
     ids = resp.get("messages", [])
-
     if not ids:
         return f"🤷 Nenhum email na caixa de entrada antes de {data_str}.", None, None
-
     confirm_texto = (
         f"⚠️ *ATENÇÃO*\n"
         f"Encontrei {len(ids)} emails DA CAIXA DE ENTRADA anteriores a {data_str}.\n"
@@ -951,7 +965,6 @@ def _cmd_limpar(data_str):
 def _executar_limpar(data_str, modo):
     s = _gmail()
     q = _query_limpeza(data_str)
-
     total = 0
     page = None
     while True:
@@ -962,10 +975,8 @@ def _executar_limpar(data_str, modo):
         page = resp.get("nextPageToken")
         if not page:
             break
-
     if total == 0:
         return f"🤷 Nenhum email na caixa de entrada antes de {data_str}.", None, None
-
     r = requests.post(
         f"https://api.github.com/repos/{GITHUB_REPO}"
         f"/actions/workflows/cleanup.yml/dispatches",
@@ -991,13 +1002,10 @@ def _cmd_lixeira(termo=""):
     q = "in:trash"
     if termo:
         q += f" {termo}"
-
     resp = s.users().messages().list(userId="me", q=q, maxResults=10).execute()
     items = resp.get("messages", [])
-
     if not items:
         return "🗑️ Lixeira vazia (ou sem resultados pro termo).", None, None
-
     list_rows = []
     for i, m in enumerate(items[:10]):
         full = s.users().messages().get(
@@ -1012,7 +1020,6 @@ def _cmd_lixeira(termo=""):
             "title": f"{i+1}. {assunto}",
             "description": remetente,
         })
-
     texto = ("🗑️ Os 10 mais recentes da lixeira.\n"
              "Lista completa e exclusão definitiva: abra o Gmail.")
     return texto, None, list_rows
@@ -1025,7 +1032,6 @@ def _cmd_lixeira_item(msg_id):
         metadataHeaders=["From", "Subject", "Date"]).execute()
     hdr = {h["name"]: h["value"]
            for h in full.get("payload", {}).get("headers", [])}
-
     texto = (
         f"🗑️ *Item selecionado*\n"
         f"*De:* {hdr.get('From', '?')}\n"
@@ -1049,8 +1055,81 @@ def handle_button_click(button_id: str, wa_id: str):
         return _cmd_lixeira()
     if tipo == "menu_comandos":
         return _cmd_menu_comandos()
+    if tipo == "menu_config":
+        return _cmd_menu_config()
     if tipo == "cancelar":
         return "ℹ️ Ação cancelada.", None, None
+
+    # ---- Configurações: sub-listas e gravação ----
+    if tipo == "cfg_menu_dias":
+        rows = [
+            {"id": "cfg_dias::1,2,3,4,5", "title": "Seg a Sex", "description": "Dias úteis"},
+            {"id": "cfg_dias::1,2,3,4,5,6", "title": "Seg a Sáb", "description": "Inclui sábado"},
+            {"id": "cfg_dias::1,2,3,4,5,6,7", "title": "Todos os dias", "description": "Inclui domingo"},
+        ]
+        return "📅 Quais dias verificar?", None, rows
+    if tipo == "cfg_menu_ini":
+        rows = [{"id": f"cfg_ini::{h:02d}:00", "title": f"{h:02d}:00",
+                 "description": "Início das verificações"} for h in range(6, 13)]
+        return "⏰ A que horas começar?", None, rows
+    if tipo == "cfg_menu_fim":
+        horas = ["12:00", "14:00", "16:00", "17:00", "18:00",
+                 "18:30", "19:00", "20:00", "21:00", "22:00"]
+        rows = [{"id": f"cfg_fim::{h}", "title": h,
+                 "description": "Fim das verificações"} for h in horas]
+        return "⏰ A que horas parar?", None, rows
+    if tipo == "cfg_menu_int":
+        rows = [{"id": f"cfg_int::{m}", "title": f"{m} min",
+                 "description": "Intervalo entre verificações"}
+                for m in (15, 30, 45, 60, 90, 120, 180, 240)]
+        return "⏱️ De quanto em quanto tempo?", None, rows
+    if tipo == "cfg_dias":
+        try:
+            dias = sorted({int(x) for x in valor.split(",") if x.strip()})
+        except Exception:
+            return "⚠️ Valor inválido.", None, None
+        if not dias or any(d < 1 or d > 7 for d in dias):
+            return "⚠️ Dias inválidos.", None, None
+        cfg = load_schedule()
+        cfg["dias"] = dias
+        cfg["ultimo_disparo"] = ""
+        save_schedule(cfg)
+        return f"✅ Dias: {_dias_label(dias)}.", None, None
+    if tipo in ("cfg_ini", "cfg_fim"):
+        if not re.match(r"^\d{2}:\d{2}$", valor):
+            return "⚠️ Hora inválida.", None, None
+        cfg = load_schedule()
+        if tipo == "cfg_ini":
+            cfg["hora_inicio"] = valor
+        else:
+            cfg["hora_fim"] = valor
+        if cfg["hora_inicio"] >= cfg["hora_fim"]:
+            return "⚠️ O início precisa ser antes do fim. Ajuste o outro primeiro.", None, None
+        cfg["ultimo_disparo"] = ""
+        save_schedule(cfg)
+        return f"✅ Horário: {cfg['hora_inicio']} às {cfg['hora_fim']}.", None, None
+    if tipo == "cfg_int":
+        try:
+            m = int(valor)
+        except Exception:
+            return "⚠️ Valor inválido.", None, None
+        if m < 15:
+            return "⚠️ Mínimo de 15 min (limite da Vercel).", None, None
+        cfg = load_schedule()
+        cfg["intervalo_min"] = m
+        cfg["ultimo_disparo"] = ""
+        save_schedule(cfg)
+        return f"✅ Intervalo: {m} min.", None, None
+    if tipo == "cfg_status":
+        cfg = load_schedule()
+        return (
+            f"ℹ️ *Configuração vigente*\n"
+            f"━━━━━━━━━━━━━━━━━━\n"
+            f"📅 {_dias_label(cfg.get('dias', []))}\n"
+            f"⏰ {cfg.get('hora_inicio')} às {cfg.get('hora_fim')}\n"
+            f"⏱️ a cada {cfg.get('intervalo_min')} min\n"
+            f"🤖 verificar manual: sempre disponível"
+        ), None, None
 
     if tipo == "cmd_verificar":
         return _cmd_verificar()
@@ -1093,7 +1172,6 @@ def handle_button_click(button_id: str, wa_id: str):
 
     if tipo == "pesq_resp":
         return _cmd_responder_inicio(valor, wa_id)
-
     if tipo == "responder":
         return _cmd_responder_inicio(valor, wa_id)
 
@@ -1276,10 +1354,8 @@ class handler(BaseHTTPRequestHandler):
             interactive = msg.get("interactive", {})
             button_reply = interactive.get("button_reply", {})
             list_reply = interactive.get("list_reply", {})
-
             clicked_id = button_reply.get("id") or list_reply.get("id") or ""
             print(f"👆 Clique: {clicked_id}")
-
             result = handle_button_click(clicked_id, wa_id)
             if result:
                 reply_text, reply_buttons, reply_list = result
@@ -1288,7 +1364,6 @@ class handler(BaseHTTPRequestHandler):
                                       buttons=reply_buttons,
                                       list_items=reply_list)
                     print(f"✅ Envio realizado? {success}")
-
             self._resp(200, "ok")
             return
 
@@ -1364,6 +1439,8 @@ class handler(BaseHTTPRequestHandler):
             reply_result = _cmd_escrever_inicio(wa_id, nome, assunto, mensagem)
         elif tn.startswith("escrever"):
             reply_result = _cmd_escrever_inicio(wa_id)
+        elif tn.startswith(("configuracoes", "config")):
+            reply_result = _cmd_menu_config()
         elif tn.startswith("limpar"):
             data_arg = stripped[len("limpar"):].strip()
             reply_result = _cmd_limpar(data_arg)
